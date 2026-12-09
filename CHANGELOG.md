@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `references/agy.md` and the `AGY` and `AGY_MODEL` config keys: the Antigravity CLI (`agy`)
+  reviews the full diff once after the Phase 5 rounds (and the plan with `plan+review`), as an
+  extra opinion that replaces no review. `scripts/agy-review.sh` runs it read-only on committed,
+  uncommitted and untracked work (never untracked files named like secrets, and only the names
+  of files over 100 KB), shows it only its own scratchpad folder, fingerprints the working tree
+  before and after, and skips a missing or failing `agy` with a ledger line. Off by
+  default.
+- `references/codex.md` Independent Read: after the Phase 5 rounds and the Opus gate are clean,
+  one reader that never saw the ledger or earlier findings reads the diff before the human
+  commits (a Codex run by default, a Claude fresh session for the architectural class or risky
+  areas). Critical and Required findings are fixed, then one Codex delta round. Referee
+  comparison is for calibration, not every PR.
+
+### Fixed
+- `CODEX`, `CODEX_FALLBACK`, `REVIEW_ROUNDS_MAX`, `AGY` and `AGY_MODEL` come only from the repo's
+  `.n2i-dev-cycle/config`. A value exported in the shell no longer turns Codex or `agy` on in every
+  repo, where the review-gate hook (which reads only the file) disagreed.
+
 ## 1.15.0 (2026-11-07)
 
 ### Added

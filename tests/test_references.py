@@ -1,4 +1,7 @@
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -176,6 +179,14 @@ class ReviewLessons(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, codex)
         self.assertIn("Codex runs this review (`references/codex.md`", " ".join(read("references/planning.md").split()))
+
+    def test_codex_reference_covers_the_independent_read_before_the_human_commit(self):
+        codex = " ".join(read("references/codex.md").split())
+        for needle in ("## Independent Read", "not a Phase 5 round", "never the ledger",
+                       "Phase 5: independent read (codex", "architectural class",
+                       "git clone --local", "withhold", "referee", "not routine"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, codex)
 
     def test_pre_existing_claims_need_a_base_branch_run(self):
         text = read("references/verification.md")
@@ -357,6 +368,67 @@ class Evals(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, head)
 
+
+class AgySecondOpinion(unittest.TestCase):
+    def config_line(self, config=None, env=None):
+        cmd = re.search(r"^- Config: !`(.+)`$", read("SKILL.md"), re.M).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            if config is not None:
+                (Path(tmp) / ".n2i-dev-cycle").mkdir()
+                (Path(tmp) / ".n2i-dev-cycle" / "config").write_text(config)
+            return subprocess.run(["sh", "-c", cmd], cwd=tmp, capture_output=True, text=True, check=True,
+                                  env={**os.environ, **(env or {})}).stdout
+
+    def test_review_keys_come_from_the_repo_config_not_the_shell(self):
+        shell = {"CODEX": "review", "CODEX_FALLBACK": "opus", "REVIEW_ROUNDS_MAX": "9",
+                 "AGY": "review", "AGY_MODEL": "gemini-4-hydrogen-high"}
+        line = self.config_line("BRANCH_PREFIX=feat\n", env=shell)
+        for want in ("CODEX=off;", "CODEX_FALLBACK=wait;", "REVIEW_ROUNDS_MAX=3;", "AGY=off;",
+                     "AGY_MODEL=gemini-4-hydrogen-medium"):
+            with self.subTest(want=want):
+                self.assertIn(want, line)
+        self.assertIn("CODEX=review;", self.config_line("CODEX=review\n", env={"CODEX": "off"}))
+
+    def test_agy_is_off_unless_the_repo_config_sets_it(self):
+        self.assertIn("AGY=off;", self.config_line("BRANCH_PREFIX=feat\n"))
+        self.assertIn("AGY_MODEL=gemini-4-hydrogen-medium", self.config_line("BRANCH_PREFIX=feat\n"))
+        line = self.config_line("AGY=review\nAGY_MODEL=gemini-4-hydrogen-low\n")
+        self.assertIn("AGY=review;", line)
+        self.assertIn("AGY_MODEL=gemini-4-hydrogen-low", line)
+        self.assertNotIn("AGY", self.config_line())
+
+    def test_agy_keys_are_documented(self):
+        for key in ("AGY=", "AGY_MODEL="):
+            with self.subTest(key=key):
+                self.assertIn(key, read("n2i-dev-cycle.config.example"))
+                self.assertIn(f"`{key.rstrip('=')}`", read("README.md"))
+        self.assertIn("read `references/agy.md`", read("SKILL.md"))
+
+    def test_agy_is_skipped_not_blocking_when_missing_or_failing(self):
+        agy = " ".join(read("references/agy.md").split())
+        for needle in ("AGY=skipped (agy not installed)", "agy skipped (<reason>)", "carry on",
+                       "Never stop to ask", "AGY_ERROR", "No capacity available",
+                       "agy skipped (review skipped)", "capacity retry inside one run doesn't count"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, agy)
+
+    def test_agy_runs_through_the_script_once_and_adds_to_the_review(self):
+        agy = " ".join(read("references/agy.md").split())
+        for needle in ("scripts/agy-review.sh", "timeout` set to 600000", "/abs/scratchpad/agy-<n>/",
+                       "never inside the repo", "committed, uncommitted and untracked",
+                       "read-only override", "AGY=tree-changed", "replaces none of them",
+                       "never per fix round", "may use them to train", "Give it never the ledger",
+                       "before the final `n2i-prepush-reviewer` gate", "<n> trade-off"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, agy)
+        skill = " ".join(read("SKILL.md").split())
+        self.assertIn("never stands in for it", skill)
+        self.assertIn("Phase 5: agy skipped (<reason>)", skill)
+        self.assertIn("scripts/agy-review.sh", read("references/build-loop.md"))
+
+    def test_independent_read_fixes_critical_too_and_is_linked_from_phase_5(self):
+        self.assertIn("Fix Critical and Required items", " ".join(read("references/codex.md").split()))
+        self.assertIn("Independent Read", read("references/build-loop.md"))
 
 if __name__ == "__main__":
     unittest.main()

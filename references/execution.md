@@ -55,6 +55,7 @@ independent**:
 | Doubt review (architectural class, `doubt.md`) — `n2i-doubter` | fresh context is the point; it sees the artifact and contract, never your reasoning |
 | Pre-push code review (Phase 5) — `n2i-prepush-reviewer`, which runs the review skill inside it | fresh context and a stronger model are the point; it never sees your reasoning |
 | Plan review and Phase 5 review rounds when `CODEX` is on — Codex (`codex.md`) | another model family; Opus then reviews the full diff once, as the final gate |
+| One second opinion on the plan and the full diff when `AGY` is on — `agy` (`agy.md`) | a third model family, read-only, once per phase; skipped when unavailable |
 
 **Keep in the main agent** — do not hand off:
 

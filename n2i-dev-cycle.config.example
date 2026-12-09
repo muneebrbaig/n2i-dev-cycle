@@ -70,3 +70,12 @@ BRANCH_PREFIX=mb/
 # CODEX_FALLBACK=wait
 # Most Codex fix rounds before stopping to ask. Default 3.
 # REVIEW_ROUNDS_MAX=3
+
+# Antigravity CLI (agy) as a one-run second opinion (references/agy.md). Adds to the reviews
+# above, never replaces them. Sends the spec, code and diff to Google; the free tier may train
+# on them, so set it only where the repo's owner approved that. off (default): never runs.
+# review: one run on the full diff after the Phase 5 rounds. plan+review: also one on the plan.
+# A missing or failing agy is skipped with a ledger line.
+# AGY=review
+# Model for agy. Default gemini-4-hydrogen-medium (the high model often has no free capacity).
+# AGY_MODEL=gemini-4-hydrogen-medium

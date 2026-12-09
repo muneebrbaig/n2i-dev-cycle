@@ -99,6 +99,17 @@ diff to a third-party model, so turn it on only where the repo's owner has appro
 Codex is unavailable, `CODEX_FALLBACK=wait` (the default) stops and asks, and `opus` runs that
 review on Opus. The default, `CODEX=off`, keeps every review on Opus.
 
+### Antigravity second opinion (optional)
+
+Set `AGY=review` or `AGY=plan+review` in a repo's config, and the Antigravity CLI (`agy`, Gemini)
+reviews the full diff once after the Phase 5 rounds are clean (`references/agy.md`), and the plan
+once with `plan+review`. It adds a third model family on top of the usual reviews and replaces
+none of them. `scripts/agy-review.sh` runs it read-only on committed, uncommitted and untracked
+work, sees only its own scratchpad folder, and stops if the working tree changed. When `agy` isn't installed, fails or hits its quota, the skill writes a
+`skipped` ledger line and carries on, so teammates without it see no change. It sends the spec,
+code and diff to Google, and the free tier may train on them, so turn it on only where the repo's
+owner has approved that. The default, `AGY=off`, never calls it.
+
 ### Session naming
 
 Once the skill knows the requirements, at the end of Phase 1, it renames the session to
@@ -412,6 +423,8 @@ repo-scoped the skill generates: `config` (see `n2i-dev-cycle.config.example`), 
 | `CODEX` | `off` (default) \| `review` \| `plan+review`: Codex runs the review rounds (and the plan review), Opus reviews the full diff once at the end (`references/codex.md`). Sends code to a third-party model; set it only where approved |
 | `CODEX_FALLBACK` | `wait` (default) \| `opus`: what happens when Codex is unavailable |
 | `REVIEW_ROUNDS_MAX` | most Codex fix rounds before stopping to ask; default 3 |
+| `AGY` | `off` (default) \| `review` \| `plan+review`: one read-only Antigravity CLI run on the full diff (and the plan) as an extra opinion; skipped with a ledger line when `agy` is missing or fails (`references/agy.md`). Sends code to Google; set it only where approved |
+| `AGY_MODEL` | model for `agy`; default `gemini-4-hydrogen-medium` |
 
 On the **first run in a repo** (no config found), Phase 1 proposes the file from detected
 values and, with your consent, creates `.n2i-dev-cycle/config` at the git root and appends
@@ -454,6 +467,7 @@ memory milestones).
 - **`references/tdd.md`** — RED-GREEN-REFACTOR, test-first vs exempt scaffolding, tests that can't go red, rationalization table
 - **`references/doubt.md`** — architectural class (and risky bounded work): fresh-context adversarial review of the plan or a unit, 3-cycle stop
 - **`references/codex.md`** — Codex as a second reviewer when `CODEX` is set: preflight, fallback, plan review, round 1 briefs, capped fix rounds, final Opus gate
+- **`references/agy.md`** — Antigravity CLI as a one-run second opinion when `AGY` is set: placement, `scripts/agy-review.sh`, skip on failure, triage
 - **`references/prepush-prompt.md`** — fixed prompt template for the pre-push reviewer: slots, standing checks
 - **`references/verification.md`** — evidence-before-claims gate, claim→proof table
 - **`references/diff-review.md`** — pre-push diff checks: silenced-check scan, mutation spot-check, dead-code handling, duplicated rules

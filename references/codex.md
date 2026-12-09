@@ -12,6 +12,7 @@ rounds). Opus sees the full diff once, at the end.
 - Running Codex
 - Plan Review
 - Phase 5 Rounds
+- Independent Read
 - Red Flags — Stop
 
 ## When It Runs
@@ -95,6 +96,39 @@ Ledger, one line per round:
 `Phase 5: review round <k> (<codex|opus>, <full|delta: files>, <n> Critical/Required fixed)`.
 The final gate also writes `Phase 5: review run (<n> Critical/Required fixed)`.
 
+## Independent Read
+
+After the Phase 5 rounds and the Opus gate are clean, the human reads the diff before committing.
+A second reader who never saw your reasoning or the earlier findings can still find what the
+rounds missed: on FE#37 it found the one Required item, a workspace API that rejected the new
+fields, without a hint. This is not a Phase 5 round: it doesn't count toward `REVIEW_ROUNDS_MAX`
+and doesn't need the standing checks. Ledger line:
+`Phase 5: independent read (codex|claude, <n> Critical/Required)`.
+
+- **Default reader: one Codex run.** Same command as above, from the repo root, prompt in the
+  scratchpad. Brief: the ticket contract, the approved decisions, the files to read first
+  (standards, spec section, project checklist), what to check, and the output format (Critical,
+  Required, Optional, Nit with `file:line` and a failure scenario; decisions needed; could not
+  verify). Give it never the ledger, earlier review output or your own findings. Tell it to
+  check the precedents in `git log` (how earlier steps were added).
+- **A Claude fresh session instead, or as well:** for the architectural class, for risky areas
+  (tenant isolation, auth, migrations, exports), or when the user wants code explained in terms
+  they know. Start it in plan mode with the same brief. For uncommitted work it shares the
+  checkout (`use_worktree` false).
+- **Triage.** Check each finding against the code, as with any review. Fix Critical and Required
+  items test-first, then one Codex delta round on the fixes. Product and domain calls go to the
+  user's "Decisions needed", not into the fix list.
+- **Referee comparison is not routine.** Use it to calibrate (for example the Codex lens-brief
+  watch item), not on every PR. It runs a second Codex over both reports and the code each
+  reader saw. To make the comparison fair, review a throwaway copy: `git clone --local` the repo
+  into the scratchpad (not a worktree; it leaves the real `.git` alone), apply the diff, and
+  withhold one known finding to test recall. Copy any LFS or ignored data over the pointer
+  files; don't delete anything in it without the user's yes. Tell the referee which fixes
+  landed between the two states, so a fixed item isn't counted as a miss.
+- **Cost.** On FE#37 a Codex independent read used about 85k Codex tokens and the referee about
+  46k, on the Codex account, not the Claude quota. The Claude fresh session ended at about 195k
+  of context. Prefer Codex unless one of the cases above applies.
+
 ## Red Flags — Stop
 
 - A Codex run in a repo whose config doesn't set `CODEX`
@@ -102,3 +136,4 @@ The final gate also writes `Phase 5: review run (<n> Critical/Required fixed)`.
 - A Codex finding believed without reading the code, or a number without running it
 - Opus run on a delta only, never on the full diff
 - A fourth fix round without asking the user
+- An independent read given the ledger, earlier findings or your conclusions

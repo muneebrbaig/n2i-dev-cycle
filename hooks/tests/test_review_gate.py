@@ -180,6 +180,14 @@ class ReviewGateTest(unittest.TestCase):
         )
         self.assertEqual(self.run_hook(events)["decision"], "block")
 
+    def test_an_agy_run_never_counts_as_the_review(self):
+        (Path(self.tmp.name) / "repo" / ".n2i-dev-cycle" / "config").write_text("AGY=review\n")
+        prompt = Path(self.tmp.name) / "agy-prompt-1.md"
+        prompt.write_text(FULL_PROMPT)
+        run = tool("Bash", command=f'agy -p "Read {prompt} and follow it." --sandbox --print-timeout 300s')
+        events = self.turn(tool("Edit", file_path=self.repo_file), run)
+        self.assertEqual(self.run_hook(events)["decision"], "block")
+
     def test_the_reason_names_codex_as_a_way_through(self):
         self.assertIn("codex exec where the repo sets CODEX", self.run_hook(self.turn(tool("Edit", file_path=self.repo_file)))["reason"])
 

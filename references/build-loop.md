@@ -164,7 +164,11 @@ skips triggering a CI run against a state you already know you're about to patch
   docs-only change that adds or alters no number or claim may skip as `docs-only`.
 - **With `CODEX` on,** follow `references/codex.md` (Phase 5 Rounds) instead: two Codex runs on
   the full diff, Codex fix rounds up to `REVIEW_ROUNDS_MAX`, then one `n2i-prepush-reviewer` on
-  the full diff.
+  the full diff, then the Independent Read (`codex.md`) before the human commits.
+- **With `AGY` on,** once the rounds are clean, run `agy` once on the full diff through
+  `scripts/agy-review.sh` (`references/agy.md`): before the final gate when `CODEX` is on. It
+  adds an opinion and never replaces a round. A missing or failing `agy` gets a
+  `Phase 5: agy skipped (<reason>)` line, and the cycle carries on.
 - **Before the review, load `references/diff-review.md` and run its four checks** on
   your own diff: silenced checks, a mutation spot-check per logic unit, dead code, and
   duplicated rules. Dispatch `n2i-diff-scanner` for all but the mutation (it stays in the main

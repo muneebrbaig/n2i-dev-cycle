@@ -77,7 +77,8 @@ export, or a persisted format).** Before presenting the plan, run one fresh-cont
 (`references/doubt.md`) and present the plan with its outcome. No yes is needed first. Skip
 it for spikes and for other bounded changes (a rename, one field, a one-line fix) that touch
 none of those. With `CODEX=plan+review`, Codex runs this review (`references/codex.md`, Plan
-Review), alongside `n2i-doubter` for the architectural class.
+Review), alongside `n2i-doubter` for the architectural class. With `AGY=plan+review`, one `agy`
+run reviews the plan after that (`references/agy.md`), and is skipped when `agy` is unavailable.
 
 Then **wait for user approval before proceeding.** The user may refine, add, or
 remove items.
