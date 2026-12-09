@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.16.0 (2026-12-09)
 
 ### Added
 - `references/agy.md` and the `AGY` and `AGY_MODEL` config keys: the Antigravity CLI (`agy`)
