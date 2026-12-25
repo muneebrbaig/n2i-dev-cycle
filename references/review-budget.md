@@ -20,7 +20,9 @@ commands below show the action and its single JSON argument.
    and prior approvals. A push, rebase, new session, worktree or reviewer never grants
    another read. Use one authoritative ledger per approved scope. Transfer and verify
    state before moving machines. Do not run two independent copies of one budget.
-   Keep the ticket heading stable. Use `amend` with `approval`, `reason` and
+   Evidence follows the point where the branch left the
+   base, so a fetch that only moves the base keeps it. Merging or rebasing onto the base
+   does not. Keep the ticket heading stable. Use `amend` with `approval`, `reason` and
    changed `checks`, `base` or higher `risk` to update scope without a fresh start.
    Finish pending reviews first. If the candidate has changed underneath a reserved
    review, `recover` needs its `token`, specific `approval` and `reason`. The stale
@@ -40,7 +42,9 @@ commands below show the action and its single JSON argument.
    ignored validation inputs. Default coverage is the entire product tree. Declare
    `inputs` only with a complete dependency list including tests, shared code, tools,
    fixtures, lockfiles and config. By default environment changes invalidate results
-   except for session metadata. Use `env_keys` only for a known complete list of
+   except for session metadata, including every `CLAUDE*` variable. Hooks run in their
+   own environment, so they compare file content only. Run `ready` from the same shell
+   setup as the checks. Use `env_keys` only for a known complete list of
    relevant variables. PATH, HOME, LANG, LC_ALL and TZ always count. Never store secrets. Reconcile changed commands,
    environments, risk and external dependencies before reusing evidence.
 3. **Legacy work.** Never replace old history. When importing, also pass `reconciled`
@@ -60,7 +64,9 @@ commands below show the action and its single JSON argument.
    one `verify` role with the corrected plan digest after the plan blocker batch.
    Require approval before implementation.
 5. **Validation.** `run '{"name":"unit"}'` executes the registered check or reuses a
-   success with matching inputs. Inspect output and totals. Use `force:true` for
+   success with matching inputs. Different checks may run in parallel. A second run of
+   the same check waits for the first. A check that writes unignored files fails any
+   check running beside it, so keep outputs ignored. Inspect output and totals. Use `force:true` for
    uncertain external state. After silenced checks, mutation, dead code and consumer
    scans, record `scan '{"evidence":"<checks, results and justified exemptions>"}'`.
    Low and trivial skips need a recorded reason. Tests, review and readiness use the

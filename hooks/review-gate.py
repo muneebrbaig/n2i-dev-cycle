@@ -5,6 +5,7 @@ Legacy full-review checks are read-only. New tickets reserve through cycle.py.
 import json
 import os
 import re
+import shlex
 import sys
 import subprocess
 from datetime import date, datetime, timedelta, timezone
@@ -409,6 +410,67 @@ def handover(events):
     return ""
 
 
+def commands(text):
+    """The words of each simple command, so quoted text does not read as a command."""
+    lex = shlex.shlex(text.replace("\\\n", ""), posix=True, punctuation_chars="();<>|&\n`")
+    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
+    words = []
+    for word in lex:
+        if set(word) <= set("();<>|&\n`"):
+            yield words
+            words = []
+        else:
+            words.append(word)
+    yield words
+
+
+def subcommand(words, valued):
+    """The words from the first one that is neither an option nor an option's value."""
+    index = 0
+    while index < len(words) and words[index].startswith("-"):
+        index += 2 if words[index] in valued else 1
+    return words[index:]
+
+
+def gated(text):
+    """Which of 'publish', 'codex' and 'agy' a shell command runs."""
+    found = set()
+    try:
+        parsed = list(commands(text))
+    except ValueError:
+        # Unreadable quoting: match the text anywhere rather than let it through.
+        patterns = (("publish", r"\bgit\b.*\bpush\b|\b(?:gh pr|glab mr)\s+create\b"),
+                    ("codex", r"\bcodex\s+exec\b"), ("agy", r"agy-review\.sh "))
+        return {kind for kind, pattern in patterns if re.search(pattern, text)}
+    for words in parsed:
+        names = [os.path.basename(word) for word in words]
+        # These take a command as one quoted word.
+        shell = any(name in ("sh", "bash", "zsh", "eval", "su", "ssh", "watch", "foreach") for name in names)
+        for index, (word, name) in enumerate(zip(words, names)):
+            rest = words[index + 1:]
+            if "$(" in word or "`" in word or (shell and " " in word):
+                found |= gated(word.replace("$(", ";").replace("`", ";").replace(")", ";"))
+            elif name == "git":
+                if subcommand(rest, ("-C", "-c", "--git-dir", "--work-tree", "--namespace"))[:1] == ["push"]:
+                    found.add("publish")
+            elif name in ("gh", "glab"):
+                args = subcommand(rest, ("-R", "--repo"))
+                if args[:1] == [{"gh": "pr", "glab": "mr"}[name]] and \
+                        subcommand(args[1:], ("-R", "--repo"))[:1] in (["create"], ["new"]):
+                    found.add("publish")
+            elif name == "codex" and "exec" in rest:
+                found.add("codex")
+            elif name == "agy-review.sh" and (index == 0 or names[index - 1] in ("sh", "bash", "zsh")
+                                              or "=" in words[index - 1]):
+                found.add("agy")
+    return found
+
+
+def completed(path):
+    lines = path.read_text(errors="replace").strip().splitlines()
+    return bool(lines) and lines[-1].startswith("Phase 9: completed ")
+
+
 def before_tool(data):
     import cycle
     tool = data.get("tool_name")
@@ -417,22 +479,25 @@ def before_tool(data):
     if not root:
         return
     path = Path(root) / ".n2i-dev-cycle/progress.md"
+    if completed(path):
+        return
     command = inp.get("command", "")
     prompt = inp.get("prompt", "")
     if tool == "Bash":
         if cycle.PUSH["preview"](command):
             return
-        if re.search(r"\bgit\s+push\b|\b(?:gh pr|glab mr)\s+create\b", command):
+        kinds = gated(command)
+        if "publish" in kinds:
             match = re.search(r"\s+# Cycle-Publish: ([a-f0-9]+)\s*$", command)
             if not match:
                 raise ValueError("Confirm publication and reserve the exact command with cycle.py publish")
-            cycle.transition(path, "ship", dict(token=match[1], command=command[:match.start()]))
+            cycle.transition(path, "ship", dict(token=match[1], command=command[:match.start()]), hook=True)
             return
-        if "codex exec" in command:
+        if "codex" in kinds:
             if not codex_enabled(root):
                 raise ValueError("External Codex review is off")
             prompt = codex_prompt({"input": inp})
-        elif "agy-review.sh " in command:
+        elif "agy" in kinds:
             if config(config_path(root)).get("AGY") not in ("review", "plan+review"):
                 raise ValueError("External AGY review is off")
             prompt = command
@@ -447,7 +512,7 @@ def before_tool(data):
     slot = next((s for s in status["pending"] if s["token"] == match[1]), None)
     if not slot:
         raise ValueError("Missing review reservation")
-    if (slot["role"] == "opinion") != ("agy-review.sh " in command):
+    if (slot["role"] == "opinion") != ("agy" in gated(command)):
         raise ValueError("Wrong reviewer role")
     if slot["role"] != "opinion" and not re.search(rf"(?m)^Role: {slot['role']}\b", prompt):
         raise ValueError("Prompt role does not match reservation")
@@ -496,7 +561,7 @@ def main():
             if not error:
                 import cycle
                 if cycle.read_events(ledger.read_text()):
-                    cycle.transition(ledger, "ready", {})
+                    cycle.transition(ledger, "ready", {}, hook=True)
                 unnamed = [name for name, *_ in waiting_findings(ledger)
                            if not re.search(rf"\b{name.split()[0]}\b", report) or name.split("/")[-1] not in report]
                 if unnamed:

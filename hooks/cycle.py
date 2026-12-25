@@ -44,20 +44,29 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def validation_key(tree, check):
+def fork_point(root, base):
+    """Where this work left the base, so the base moving on does not stale the evidence."""
+    sha = revision(root, base)
+    found = subprocess.run(["git", "merge-base", sha, "HEAD"], cwd=root, capture_output=True)
+    return sha if found.returncode else found.stdout.decode().strip()
+
+
+def validation_key(tree, check, env=True):
+    if not env:
+        return digest([tree, check])
     if "env_keys" in check:
         keys = set(check["env_keys"]) | {"PATH", "LANG", "LC_ALL", "TZ", "HOME"}
     else:
         keys = {k for k in os.environ
                 if k not in ("_", "SHLVL", "OLDPWD", "PWD", "TERM_SESSION_ID", "TMPDIR")
-                and not k.startswith(("CLAUDE_CODE_SESSION", "CODEX_THREAD"))}
+                and not k.startswith(("CLAUDE", "CODEX_THREAD"))}
     return digest([tree, check, {k: os.getenv(k) for k in keys}])
 
 
-def snapshot(root, start, check=None, candidate=None):
+def snapshot(root, start, check=None, candidate=None, env=True):
     """Default to all product inputs. A declared dependency set can narrow a single check."""
     if candidate and check and not check.get("inputs") and not check.get("extra"):
-        return validation_key(candidate, check)
+        return validation_key(candidate, check, env)
     paths = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").decode().split("\0")
     inputs = (check or {}).get("inputs", [])
     files = {name for name in paths if name and not name.startswith(".n2i-dev-cycle/")
@@ -84,10 +93,11 @@ def snapshot(root, start, check=None, candidate=None):
                     h.update(chunk)
             value = [path.stat().st_mode, h.hexdigest()]
         else:
-            value = None
+            # A deletion reads the same before and after it is staged or committed.
+            continue
         content.append((name, value))
-    tree = digest([revision(root, start["base"]), content])
-    return validation_key(tree, check) if check else tree
+    tree = digest([fork_point(root, start["base"]), content])
+    return validation_key(tree, check, env) if check else tree
 
 
 def read_events(text):
@@ -200,8 +210,18 @@ def execute(check, cwd):
     return subprocess.run(check["argv"], cwd=cwd, stdout=sys.stderr).returncode
 
 
-def transition(path, action, args):
-    """Serialize reservations and state changes on the existing ticket ledger."""
+def transition(path, action, args, hook=False):
+    """Serialize reservations and state changes on the existing ticket ledger.
+    A hook runs in another environment than the checks did, so it compares content only."""
+    if action != "run":
+        return apply(path, action, args, hook)
+    # One lock per check: the ledger stays free while it runs.
+    with (path.parent / f"run-{digest(args.get('name'))[:16]}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return apply(path, action, args, hook)
+
+
+def apply(path, action, args, hook):
     root = path.parent.parent
     with path.open("r+", encoding="utf-8") as ledger:
         fcntl.flock(ledger, fcntl.LOCK_EX)
@@ -307,7 +327,11 @@ def transition(path, action, args):
             if filtered_suite(check):
                 return False
             last = latest("run", name=check["name"])
-            return last.get("exit") == 0 and last["inputs"] == (inputs or snapshot(root, start, check, snap))
+            if last.get("exit") != 0:
+                return False
+            if hook:
+                return last.get("content") == snapshot(root, start, check, snap, env=False)
+            return last["inputs"] == (inputs or snapshot(root, start, check, snap))
 
         def validate():
             stale = [c["name"] for c in start["checks"] if not fresh(c)]
@@ -337,12 +361,17 @@ def transition(path, action, args):
             if fresh(check, before) and not args.get("force"):
                 return dict(reused=True, name=check["name"], inputs=before)
             # An interrupted attempt must supersede any older success.
-            append(dict(action="run", name=check["name"], inputs=before, exit=None))
+            content = snapshot(root, start, check, snap, env=False)
+            append(dict(action="run", name=check["name"], inputs=before, content=content, exit=None))
             cwd = (root / check.get("cwd", ".")).resolve()
             require(cwd.is_relative_to(root.resolve()), "Check directory outside repo")
+            fcntl.flock(ledger, fcntl.LOCK_UN)
             code = execute(check, cwd)
+            fcntl.flock(ledger, fcntl.LOCK_EX)
+            ledger.seek(0)
+            text = ledger.read()
             require(snapshot(root, start, check) == before, "Validation changed its inputs")
-            record = append(dict(action="run", name=check["name"], inputs=before, exit=code))
+            record = append(dict(action="run", name=check["name"], inputs=before, content=content, exit=code))
             require(code == 0, "Validation failed")
             return record
         if action == "scan":

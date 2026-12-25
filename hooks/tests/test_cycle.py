@@ -1,9 +1,11 @@
 """Exercise both manifests' shared policy with synthetic inputs and no live reviewers."""
 import concurrent.futures
+import fcntl
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -448,6 +450,103 @@ class CycleTest(unittest.TestCase):
             cycle.GATE["before_tool"]({"tool_name": "Agent", "cwd": str(self.root), "tool_input": {
                 "prompt": prompt + "\n".join(cycle.GATE["standing_checks"]())}})
         self.finish(token)
+
+    def test_agent_session_variables_do_not_stale_a_receipt(self):
+        self.start("low")
+        self.validate()
+        for name in ("CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_CHILD_SESSION"):
+            with self.subTest(name=name), patch.dict(os.environ, {name: "other"}):
+                self.call("ready")
+
+    def test_hooks_compare_content_not_their_own_environment(self):
+        self.start("low")
+        self.validate()
+        with patch.dict(os.environ, {"PATH": os.environ["PATH"] + os.pathsep + "/hook/bin"}):
+            with self.assertRaises(ValueError):
+                self.call("ready")
+            cycle.transition(self.ledger, "ready", {}, hook=True)
+            cycle.transition(self.ledger, "evidence", {}, hook=True)
+        self.code.write_text("color = 'red'\n")
+        with self.assertRaises(ValueError):
+            cycle.transition(self.ledger, "ready", {}, hook=True)
+
+    def test_staging_a_deletion_keeps_the_receipt(self):
+        subprocess.run(["git", "add", "labels.py"], cwd=self.root, check=True)
+        self.code.unlink()
+        self.start("low")
+        self.validate()
+        subprocess.run(["git", "rm", "-q", "--cached", "labels.py"], cwd=self.root, check=True)
+        self.call("ready")
+
+    def test_base_moving_past_the_fork_point_keeps_the_receipt(self):
+        merged = subprocess.CompletedProcess([], 0, stdout=b"f" * 40 + b"\n")
+        real = subprocess.run
+        with patch.object(cycle.subprocess, "run",
+                          side_effect=lambda argv, **kw: merged if argv[:2] == ["git", "merge-base"] else real(argv, **kw)):
+            self.start("low")
+            self.validate()
+            self.base = "b" * 40
+            self.call("ready")
+            merged.stdout = b"e" * 40 + b"\n"
+            with self.assertRaises(ValueError):
+                self.call("ready")
+
+    def test_ledger_stays_available_while_a_check_runs(self):
+        self.start("low")
+
+        def check(*args):
+            with self.ledger.open() as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.append("Phase 4: noted while testing")
+            return 0
+        with patch.object(cycle, "execute", side_effect=check):
+            self.call("run", name="unit")
+        self.assertIn("Phase 4: noted while testing", self.ledger.read_text())
+        self.call("scan", evidence="checked")
+        self.call("ready")
+
+    def test_one_check_never_runs_twice_at_once(self):
+        self.start("low")
+        running, peak = [], []
+
+        def check(*args):
+            running.append(1)
+            peak.append(len(running))
+            time.sleep(0.2)
+            running.pop()
+            return 0
+        with patch.object(cycle, "execute", side_effect=check):
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                list(pool.map(lambda _: self.call("run", name="unit", force=True), range(2)))
+        self.assertEqual(max(peak), 1)
+
+    def gate(self, command):
+        cycle.GATE["before_tool"]({"tool_name": "Bash", "cwd": str(self.root), "tool_input": {"command": command}})
+
+    def test_gate_reads_commands_not_quoted_text(self):
+        self.config.write_text("")
+        self.start("low")
+        for command in ("grep -rn 'git push' README.md", 'git commit -m "explain git push"',
+                        "grep -n 'codex exec' notes.md", "cat scripts/agy-review.sh", "git stash push"):
+            with self.subTest(command=command):
+                self.gate(command)
+        for command in ("git push", "git -C . push origin main", "git -c a=b --no-pager push", "rtk git push",
+                        "make && git push", "ls\ngit push", "echo ok # done\ngit push", "bash -c 'git push'",
+                        'echo "$(git push)"', "x=`git push`", 'echo "`git push`"', "(git push)",
+                        "ssh host 'git push'", "su deploy -c 'git push'", "git submodule foreach 'git push'",
+                        "timeout 60 /usr/bin/git push", "gh -R org/repo pr create",
+                        "glab mr create --fill", "codex -m model exec -", "sh /s/agy-review.sh brief out",
+                        "echo 'unbalanced; git push"):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                self.gate(command)
+
+    def test_gate_leaves_a_completed_ledger_alone(self):
+        self.start("low")
+        self.append("Phase 9: completed 2026-01-05 | labels")
+        self.gate("git push origin main")
+        self.append("Phase 7: feedback reopened")
+        with self.assertRaises(ValueError):
+            self.gate("git push origin main")
 
     def test_publication_helper_is_not_a_blanket_exemption(self):
         self.start("low")

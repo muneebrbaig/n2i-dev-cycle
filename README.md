@@ -149,7 +149,7 @@ the relevant trace. Full logs stay in ignored local state.
 
 ### Prerequisites
 
-- Git and a skill host such as Claude Code or Codex. The setup below uses Claude Code paths.
+- Git and a skill host: Claude Code or [Codex](#codex).
 - Python 3.9+ with `fcntl` for ledger locking on macOS, Linux or WSL.
 - (Optional) [glab](https://gitlab.com/gitlab-org/cli) for GitLab ticket fetching, or [gh](https://cli.github.com/) for GitHub. If neither installed, paste ticket text / CI logs manually.
 - (Optional) a `PreToolUse`/`Bash` hook that filters noisy build and test output before it reaches context — e.g. the one in [claude-code-starter-kit](https://github.com/muneebrbaig/claude-code-starter-kit#hooks), or `rtk`. Without one, Phase 5 falls back to quiet-reporter instructions (see below).
@@ -171,6 +171,27 @@ Or install directly (without separate clone location):
 ```bash
 git clone https://github.com/muneebrbaig/n2i-dev-cycle.git ~/.claude/skills/n2i-dev-cycle
 ```
+
+### Codex
+
+Codex reads user skills from `~/.agents/skills/`. Link the same clone there:
+
+```bash
+mkdir -p ~/.agents/skills
+ln -s ~/projects/skills/n2i-dev-cycle ~/.agents/skills/n2i-dev-cycle
+```
+
+Restart Codex, then start a task with `$n2i-dev-cycle`. Three things differ from Claude Code:
+
+- The agent files in `agents/` are Claude-only. Codex uses its own subagents with the
+  [matching model family](references/models.md#named-agents), so skip the install script.
+- The companion hooks are written for Claude Code and are untested on Codex. The skill
+  runs the same reservation, evidence and secret checks through the CLI, but nothing
+  enforces them automatically.
+- The team-project setup in `PROJECT-INSTALL.md` covers Claude Code only.
+
+The `CODEX` setting is a separate thing: it lets a Claude Code session use the external
+Codex CLI as a reviewer.
 
 ### Subagents
 
@@ -486,7 +507,7 @@ its own conventions (often in
 
 ## Variants
 
-- **`SKILL.md`** — for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (Claude agent backend)
+- **`SKILL.md`** — for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [Codex](#codex)
 - **`SKILL.qwen.md`** — for [Qwen agent](https://www.alibabacloud.com/) (parallel implementation, same lifecycle)
 
 Use the complete directory with either manifest. On Qwen or Codex without

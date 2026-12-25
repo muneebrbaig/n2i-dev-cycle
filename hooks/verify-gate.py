@@ -62,7 +62,7 @@ def main():
                 kinds.append("build")
             if not kinds or re.search(r"\b(tests?|suite|all green|everything)\b", claim, re.I):
                 kinds.append("suite")
-            cycle.transition(Path(root) / ".n2i-dev-cycle/progress.md", "evidence", dict(kinds=kinds))
+            cycle.transition(Path(root) / ".n2i-dev-cycle/progress.md", "evidence", dict(kinds=kinds), hook=True)
             return
         # Without a ledger require a correlated successful result after the last edit.
         valid = False

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 (2026-12-25)
+
+The review process changes and existing installs need the steps under Upgrading.
 
 ### Changed
 - Review depth now follows production risk. Bounded low-risk and standard changes can
@@ -22,6 +24,8 @@
   tests run before review against a confirmed development or throwaway database.
 
 ### Added
+- Codex can run the skill as its host. The [README](README.md#codex) covers setup and
+  what differs from Claude Code.
 - [Review and validation commands](references/review-budget.md) in `hooks/cycle.py`
   record reservations, findings, fix budgets and validation results in the ticket
   ledger. Feedback, CI and publication reuse matching evidence across sessions.
@@ -38,11 +42,21 @@
 - Code findings stay in the code budget. Reopening a finding invalidates its old
   verification. An identical duplicate preserves the frozen case and an explicit
   selection survives repeated advisory reports.
+- Validation results survive a new session, another effort level and the hooks'
+  own environment. They also survive staging or committing a deletion or rename,
+  and a fetch that moves the base branch.
+- The publication gate reads the command being run, so searching or quoting
+  `git push` is allowed and `git -C <dir> push` is caught. A ledger that ends with
+  `Phase 9: completed` no longer gates anything.
+- A running check no longer locks the ledger, so backend and frontend suites can
+  run in parallel.
 - Full-suite checks distinguish package selection and default test discovery from
   filters that narrow a test run. Failed edits no longer pull unrelated repositories
   into handover checks.
 
 ### Upgrading
+- A ledger from an earlier version that is not marked `Phase 9: completed` blocks
+  publishing while the hooks are installed. Import it with `cycle.py start` or close it.
 - Keep the whole skill directory together. Re-run `scripts/install-agents.sh` for a
   personal Claude Code install. Merge [hooks/settings.snippet.json](hooks/settings.snippet.json)
   into the existing hook arrays once. Other hosts can use the explicit CLI steps.
