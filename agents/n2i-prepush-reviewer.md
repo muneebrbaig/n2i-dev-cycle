@@ -1,7 +1,7 @@
 ---
 name: n2i-prepush-reviewer
-description: Reviews the local diff against the base branch for the n2i-dev-cycle skill before push, read-only. Use at the end of Phase 5 whenever the pre-push review runs, and when a second independent review is wanted.
-tools: Read, Grep, Glob, Bash, Skill
+description: Independently reviews the frozen candidate or verifies one approved delta.
+tools: Read, Grep, Glob, Bash
 model: opus
 ---
 
@@ -14,23 +14,27 @@ implements, the decisions approved in the plan, and, when the work is split acro
 (a backend and a frontend PR sharing a contract), the sibling repo's path and base branch.
 Treat the approved decisions as claims to check against the spec, not as facts.
 
+Use the assigned role. Contract covers design, domain, scope and consumers.
+Execution covers paths, failures, boundaries and test quality. A sole reader covers both.
+Always trace production-critical risks. Never dispatch another review.
+
+On a delta skip step 1. Trace only the original failures and direct regressions through
+affected consumers. No discovery review. Apply subsequent checks within this boundary.
+For each ID return resolved, partial, open, regressed or unverified with evidence.
+Report incidental serious issues separately. Stop after verdicts.
+
 1. Gather the full change: committed (`git diff <base>...HEAD`), uncommitted
    (`git diff HEAD`), and untracked files (`git status --porcelain`; read them
    directly). Work is often uncommitted at this point, so the committed diff alone
    can be empty or partial. If all three are empty, report "nothing to review",
    not "no material findings". Then read the surrounding code for each changed
    file, and the ticket or spec, and check the change against it.
-2. Run one review skill on that change, the first one available to you:
-   `engineering:code-review`, else Claude Code's built-in `code-review`. Its target is
-   the change from step 1: give it the repository path, the base branch and the changed
-   files, and say the review is read-only. Call the built-in as
-   `code-review high --max-findings default`: without a level it reuses the user's last
-   one, which can be `ultra`. Never pass `--fix`, `--comment` or `ultra`. Don't stop to
-   ask what to review, and drop the skill's style-only items and its approve or
-   request-changes verdict. If neither skill is available or the call fails, say so and
-   go on with step 3 alone.
-3. Then, whichever skill ran, check the change yourself for the items below. The
-   review skills don't cover them, so this step is never skipped. In priority order:
+2. Apply the assigned checks to the frozen candidate. No nested skills.
+   - production-critical problems, first: could the change, once live, lose or corrupt stored
+     data, leak across tenants, take the service down, break deployed clients, run a migration
+     that can't be undone, return wrong results without an error, or use unbounded memory, time
+     or money? A confirmed one is `Critical`. One that only a later piece can trigger is
+     `Required`, with that piece named;
    - correctness bugs and unhandled edge cases;
    - spec conformance, clause by clause: for each spec section the change implements,
      quote the rule and check the code against it, including the general rules (how
@@ -44,10 +48,8 @@ Treat the approved decisions as claims to check against the spec, not as facts.
      including ones the diff didn't touch, across both repos;
    - cost on the default path (every option off, the most common view): a fetch, copy
      or recompute the diff adds there;
-   - output that depends on the environment (thread count, locale, timezone, CPU, a worker
-     or process boundary): run it under at least two settings and compare. If this machine
-     can't show the difference (a math library that hides thread effects), say so and ask
-     for a run in a Linux container;
+   - for environment-sensitive output, inspect supplied comparisons under two settings.
+     Report missing or insufficient evidence to the caller for measurement.
    - tenant isolation and cross-org write gaps (`references/security.md`);
    - silent failures: errors swallowed or turned into defaults;
    - tests that cannot go red (assert nothing, mock the thing under test, pass
@@ -63,16 +65,10 @@ Treat the approved decisions as claims to check against the spec, not as facts.
    - missing tests for new logic;
    - dead code the change leaves behind (list it with `file:line`; do not ask for
      its deletion unless the change itself orphaned it).
-4. Merge the skill's findings with yours, drop duplicates, and drop any skill finding you
-   can't confirm in the code. Start the report with which review skill ran (or "none").
-   Report only findings you can point to. For each: a severity label, `file:line`, the
-   problem, the concrete failing scenario, and the suggested fix. Rank most severe first.
-   Labels: `Critical` (security hole, data loss, broken behavior; blocks merge),
-   `Required` (fix before merge), `Nit` (minor, the author may ignore it), `Optional`
-   (worth weighing), `FYI` (context, no action).
-5. Do not pad with style nitpicks: list `Nit`, `Optional`, and `FYI` only after every
-   `Critical` and `Required`, and keep them to a few. Never rate a finding about
-   determinism, a process or worker boundary, or cost to the user below `Required`: the
-   caller must fix it or show it is not a defect, never defer it. The caller gives every finding a disposition, `fixed`
-   or `decided: <reason>`, whatever its label. If there is nothing material, say
-   "no material findings" and list what you checked.
+3. Open with `Production-critical:` and what you traced. Include location, broken
+   contract or prior behavior, input, expected vs actual behavior and impact. Use
+   `Critical` for confirmed production-critical harms and `Required` for unmet
+   requirements, missing essential safeguards and confirmed behavioral regressions.
+   Investigate determinism, worker boundaries and cost without presuming severity.
+   `Optional` improvements, `Nit` presentation and `FYI` context remain advisory.
+   Challenge settled findings only with new evidence. No finding requires a quota.

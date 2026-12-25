@@ -2,59 +2,83 @@
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/muneebrbaig/n2i-dev-cycle)
 
-A [Claude Code](https://docs.anthropic.com/en/docs/claude-code) skill that runs the full development lifecycle, from ticket or prompt to shipped code. Built for vertical-slice .NET + Angular projects with multi-tenant architecture, originally for [Null2Infinity](https://null2infinity.com)'s own projects (N2I) — the methodology is stack-agnostic and the .NET/Angular bindings are config-overridable (see [Using with a different stack](#using-with-a-different-stack)).
+A development skill for [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
+and Codex. Start with a ticket, prompt or spec. The skill helps you agree on scope,
+write tests, implement the change and verify it. You decide when to publish.
+
+Built for [Null2Infinity](https://null2infinity.com)'s multi-tenant .NET and Angular
+projects. You can [use another stack](#using-with-a-different-stack) through project config.
+
+[Installation](#installation) · [Usage](#usage) · [Review rules](#review-and-stopping-rules) ·
+[Project settings](#project-detection) · [References](#embedded-references) · [Changelog](CHANGELOG.md)
 
 ## What It Does
 
-Guides development through 9 structured phases, each carrying its own discipline
-(classification + approval gate, TDD, evidence-before-claims, systematic debugging,
-clean finish, pattern capture):
+New work starts with alignment. Feedback resumes the existing ticket. The skill
+loads the instructions for the current phase and the checks that apply to your change.
 
 | Phase | What Happens |
 |-------|-------------|
-| **1. Ingest, Classify & Align** | Classifies the work (spike / bounded / architectural). No ticket yet → brainstorms a ticket draft for Product review and stops. Ticket already finalized → restates the spec, flags every gap or ambiguity, checks each recommended decision against the spec's general rules (not only the legacy app), gets one approval. Searches memory; starts a checkpoint ledger; checks skill-state hygiene (`.n2i-dev-cycle/` gitignored, no secrets in `notes.md`). |
-| **2. Branch** | Suggests a branch name or lets you create your own, and offers an isolated git worktree for long or multi-session work. |
-| **3. Plan** | Structured implementation plan with concrete field lists, method signatures, and named test cases — no placeholders, a rough changed-line estimate with a split proposed past about 400, and a rollback path for each migration. Self-reviewed against the spec, including which path pays each accepted cost (a new cost on the default path, every option off, needs your yes). Architectural work, and bounded work that touches a cross-repo contract, an export, or a persisted format, gets a fresh-context doubt review before the plan is shown. Waits for your approval. |
-| **4. Implement** | Business logic is test-first (RED → GREEN → REFACTOR); scaffolding is exempt but exercised by the tests that follow. Intra-phase review checkpoints (all of them for architectural work, none for bounded changes, adjustable on request). The RED failure line is recorded in the ledger before each GREEN commit, so test-first order survives a session or machine switch. Out-of-scope findings are logged as "noticed" ledger lines instead of fixed in place. |
-| **5. Validate** | Runs the project's format + build + test — `dotnet` / `ng` by default, or the `BACKEND_VALIDATE_CMD` / `FRONTEND_VALIDATE_CMD` config snippets on any other stack. Evidence-before-claims gate: no "green" without a fresh run in hand. Then diff checks a green suite can't give (silenced checks, a mutation spot-check, dead code, duplicated rules) and a code review of the local diff with severity-labeled findings (verified, not rubber-stamped; a real bug routes through the debugging + TDD refs) before anything gets pushed. An exit gate keeps Phase 6 waiting until each check is in the ledger, run or skipped with its reason. |
-| **6. Handover** | Opens with a `Review:` line saying which Phase 5 checks ran. Summarizes changes, lists what to test locally, notes limitations (including the "noticed" items), and flags public-contract breaks, migration rollback, and doc changes. Builds and runs affected e2e specs (in a subagent) against a dev or throwaway DB where possible. |
-| **7. Feedback** | Root-cause-first debugging (three failed fixes → question the design, not fix #4). Independent findings dispatched in parallel. Failing repro test before each fix. Re-validates. Repeatable. |
-| **8. Ship** | Full suite green → confirm base branch → push + MR (meets the repo's PR rules, lists unfixed review findings, re-reads the rendered description) → root-cause any CI failure → clean up local branch and worktree after merge. |
-| **9. Improve** | Distills 1–3 reusable patterns from the cycle into `.n2i-dev-cycle/instincts.md` (statement / trigger / confidence / stack scope), read back at Phase 1 of the next cycle. A plain file, so it works without memory tools. A pattern that recurs across cycles gets proposed as a one-line PR to the matching reference file. Archives the checkpoint ledger so the next ticket starts clean. |
+| **1. Align** | Establish intent, explicit exclusions and risk. Discussion ends with a draft. Spikes end with advice. |
+| **2. Branch** | Reuse the approved branch or obtain permission for a branch or worktree. |
+| **3. Plan** | Map requirements to tests, consumers, defaults and rollback. Combine bounded approvals. Review high-risk designs independently. |
+| **4. Implement** | RED before GREEN. Prepare affected E2E coverage. Record progress and report noticed issues without widening scope. |
+| **5. Validate** | Verify build, lint, suites, affected E2E and diff checks. Freeze the candidate before parallel review. |
+| **6. Handover** | Report production risk, evidence, limitations, advisory IDs and compatibility. |
+| **7. Feedback** | Resume existing findings and verify only authorized changes. |
+| **8. Ship** | Check published coverage, complete suite, secret scan and explicit authority. Investigate CI failures within the same budget. |
+| **9. Improve** | Keep local lessons and archive completed work. Ask separately before deleting archives or promoting lessons. |
 
-Cross-cutting mechanics — model selection (`haiku` for scaffolding, `sonnet` for logic and test design, `opus` for architecture / debugging / review, stepping to the adjacent tier when a model is unavailable), subagent delegation, the **checkpoint ledger** (`.n2i-dev-cycle/progress.md`, survives context compaction and cross-session re-entry), and memory milestones — live in `references/execution.md`, loaded once the plan is approved so discussion and spike runs never pay for it and `SKILL.md` itself stays lean.
+### Review and stopping rules
 
-### Why review happens before push
+Risk depends on what could break. A one-line change to a shared default can
+affect every consumer. Above roughly 400 changed lines, the skill revisits whether
+to split the work using the actual diff, including untracked files.
 
-The skill runs code review at the end of Phase 5, after build and test are green, before anything
-gets pushed. Catch a finding there and it's a clean amend or a pre-push commit, not a fix-up
-commit stuck in the MR/PR's history for good. CI also only has to run once against a state
-you've already reviewed. The reviewer works straight off a `git diff`, no PR URL needed, so
-reviewing before the MR/PR exists costs nothing.
+| Risk | Typical change | Review route |
+|---|---|---|
+| Trivial | Prose with no new claims | Record why independent review can be skipped. |
+| Low | Local, reversible change with good test coverage | Run applicable checks and record the review exemption. |
+| Standard | Ordinary behavior changes or mostly tests | One independent code reviewer checks both the contract and execution. |
+| High or architectural | Permissions, money, migrations, shared defaults, public contracts or structural changes | Review the plan before approval. Two independent readers check the same frozen code in parallel. |
 
-The review scales with the change. A bounded change under roughly 100 changed lines that
-touches no tenant-isolation, auth, or migration code skips the prompt, and the handover notes
-it. Architectural changes, larger diffs, and anything touching those areas still ask, defaulting
-to yes. A diff that is mostly tests always gets the review.
+The **contract reviewer** checks requirements, defaults, permissions and compatibility.
+The **execution reviewer** traces code paths, failure modes, concurrency and tests.
+Each works independently. The author waits for all reports before changing the code.
 
-The review is the read-only `n2i-prepush-reviewer` agent, which runs on Opus in a fresh
-context, so it doesn't share the assumptions the change was written on, whatever model the
-session uses. Inside it, the agent runs `engineering:code-review`, or Claude Code's built-in
-`code-review` when that isn't installed (always at `high` with the default findings cap, so a
-level the user typed earlier, such as `ultra`, never carries over), then its own checklist on top: spec conformance clause
-by clause (the plan's approved decisions are claims to check, not facts), boundary and shared
-elements, duplicated rules, cost on the default path, tests that can't go red, silenced
-checks, tenant isolation, and scope against the ticket. For paired backend and frontend work
-it also gets the sibling repo, so one review sees both sides of the contract. Without the agent, the
-skill runs the same instructions in a general-purpose Opus subagent. `caveman:caveman-review`,
-which compresses findings into the handover summary, is optional and skipped when missing,
-the same best-effort pattern the memory/`claude-mem` integration uses.
+1. Group findings by failure and freeze one batch of actionable IDs. Write a failing
+   test for each root cause, then make the smallest fix and rerun affected checks.
+2. Have an independent reader verify those IDs and direct regressions through affected
+   consumers once. A review exemption never verifies a fix.
+3. Stop when the blockers clear. If verification is incomplete, a new blocker appears
+   or a fix causes another failure, stop and report the evidence and remaining budget.
+   Consider a smaller change or rollback before continuing. Each extra full review
+   needs fresh approval.
 
-The prompt comes from a fixed template (`references/prepush-prompt.md`): ticket, spec, base
-branch, claims to check, and standing checks copied word for word. A repo can add its own rules
-with `REVIEW_CHECKLIST`. Fixes for the review's findings get a second round on just those
-changes, which re-measures any number the fixes state. Fixes that quote numbers have shipped
-wrong ones.
+### Resuming work
+
+The ticket ledger at `.n2i-dev-cycle/progress.md` keeps review reservations, findings,
+decisions and validation results. Feedback, CI, a push or a new session all use the
+same history. Plan and code have separate fix budgets, each defaulting to one batch.
+Raising `REVIEW_ROUNDS_MAX` never authorizes extra work on its own.
+
+From the target Git root, use `cycle.py status` on an initialized ticket to see pending
+reviews, actionable IDs, stale checks and any stop reason. For a personal Claude Code
+install, run the following command.
+
+```bash
+python3 ~/.claude/skills/n2i-dev-cycle/hooks/cycle.py status
+```
+
+Recover pending reports before asking for another read. If you are upgrading an
+existing ticket, reconcile local and published reviews first. A completed review
+still counts when an extra read was skipped. See the [review budget guide](references/review-budget.md)
+for importing history, replacing lost reports and recovering stale reservations.
+
+Reuse successful checks while the relevant code, base, environment and validation
+inputs match. Verify live dependencies separately. A focused run cannot substitute
+for a full suite. Before handover, `review-gate.py --check-findings` reconciles IDs and
+`cycle.py ready` checks review coverage and validation in each active repository.
 
 ### What the diff checks catch
 
@@ -73,42 +97,28 @@ A green suite can hide a weakened check, so before the review Phase 5 reads the 
   reader of a value whose meaning the diff changed, so one copy doesn't get fixed while the
   others keep the old meaning.
 
-The scan, the dead-code candidate list and the duplicated-rule list go to the read-only `n2i-diff-scanner` agent. The
-mutation edits the tree, so it stays in the main agent. Review findings carry a severity
-label (`Critical`, `Required`, `Nit`, `Optional`, `FYI`): the first two are fixed before the
-handover, the rest are yours to pick from. A diff over roughly 400 changed lines prompts a
-split first.
+The read-only `n2i-diff-scanner` reports suspicious changes, dead code and duplicated
+rules. The author runs mutation checks and remeasures every number in changed
+claims on the named inputs and code path. Reviewers check that evidence and apply
+relevant lessons from earlier human reviews within the assigned scope.
 
-### Doubt review for architectural work and risky bounded work
+Each [finding](references/findings.md) needs a concrete case, evidence and impact.
+Confirmed behavioral regressions are at least `Required`. A `Critical` finding or a
+`Required` finding caused by this change needs a verified fix or evidence disproving
+it. For other `Required` findings, you can accept the impact by ID or defer eligible
+work by ID with a ticket, reason and due point. It blocks again when due.
 
-For architectural changes, and bounded changes that touch a contract between two repos, an export, or a persisted format, the skill runs, before the plan is presented, one review by a reviewer
-that never saw its reasoning (`references/doubt.md`). `n2i-doubter` gets the plan or a unit's
-diff plus its contract and tries to break it. Each finding is classified as a contract
-misread, actionable, a trade-off, or noise, and the loop stops after three cycles. It runs
-by default for those; say "skip doubt" to turn it off. Spikes and other bounded changes (a rename, one field) that touch none of those skip it.
+Unselected Optional, Nit and FYI findings are noted without acceptance. They never
+delay delivery. Selected work still requires tests and independent verification.
+Expanding behavior or changing another default requires a separate scope decision.
+Production-critical risks remain mandatory in every review.
 
-### Codex as a second reviewer (optional)
+### Optional external reviewers
 
-Set `CODEX=review` or `CODEX=plan+review` in a repo's config, and Codex takes the review volume
-(`references/codex.md`). It reviews the plan (`plan+review`), runs two briefs on the full diff
-(spec and standards, plus a lens on environment, Retry and Cancel cost, and range edges), and
-re-checks each round of fixes, up to `REVIEW_ROUNDS_MAX` rounds (default 3). Opus then
-reviews the full diff once, as the final gate. Each model family has caught bugs the other
-missed, so neither replaces the other. Codex runs read-only, and it sends the spec, code and
-diff to a third-party model, so turn it on only where the repo's owner has approved that. When
-Codex is unavailable, `CODEX_FALLBACK=wait` (the default) stops and asks, and `opus` runs that
-review on Opus. The default, `CODEX=off`, keeps every review on Opus.
-
-### Antigravity second opinion (optional)
-
-Set `AGY=review` or `AGY=plan+review` in a repo's config, and the Antigravity CLI (`agy`, Gemini)
-reviews the full diff once after the Phase 5 rounds are clean (`references/agy.md`), and the plan
-once with `plan+review`. It adds a third model family on top of the usual reviews and replaces
-none of them. `scripts/agy-review.sh` runs it read-only on committed, uncommitted and untracked
-work, sees only its own scratchpad folder, and stops if the working tree changed. When `agy` isn't installed, fails or hits its quota, the skill writes a
-`skipped` ledger line and carries on, so teammates without it see no change. It sends the spec,
-code and diff to Google, and the free tier may train on them, so turn it on only where the repo's
-owner has approved that. The default, `AGY=off`, never calls it.
+`CODEX` and `AGY` default to `off`. Both require explicit owner approval to share
+the spec and code. The [external Codex CLI](references/codex.md) can fill an
+assigned role. [Antigravity](references/agy.md) adds an optional parallel opinion
+and skips on failure. Starting a Codex session leaves both settings unchanged.
 
 ### Session naming
 
@@ -119,56 +129,28 @@ Skips silently if the tool isn't available.
 
 ### E2E coverage
 
-When the skill detects an e2e config or `e2e/` dir (see Project Detection), Phase 6 Handover
-always reviews the change's e2e impact: any spec the change breaks or makes stale gets fixed
-regardless of how small the change is. A touched flow with no spec gets one built (test-first),
-unless it's minor and you agree a spec isn't warranted — that call is recorded in the handover.
-Affected specs run against a dev or fresh throwaway DB where the project supports one, before
-Phase 8; where a real run isn't possible it says so rather than claiming coverage. Phase 5
-Validate still runs unit/build only.
+Plan coverage early. Update stale specs and run affected E2E tests before freezing
+code. Use a confirmed development database or a fresh throwaway database. Stop if
+the target is production or unknown. A minor exemption needs your approval in the
+plan. The handover lists what ran and any missing coverage.
 
 ### What runs in a subagent, and what doesn't
 
-The skill offloads work to a subagent only when the input is bulky, the output is
-a short conclusion, and the task is independent of the rest of the lifecycle:
-end-to-end runs in Phase 6 (the runner log can be hundreds of lines; what comes
-back is pass/fail per spec plus traces for the failures), independent findings in
-Phase 7, and separate failing CI jobs in Phase 8. The Phase 5 diff scan goes to a haiku
-agent, and the architectural doubt review to an opus agent that sees only the artifact. The
-pre-push code review is already its own skill. Named agents in `agents/` back these delegations and pin
-each one's model and tools (see [Subagents](#subagents)).
+Runners handle verbose builds and tests. A triage agent can investigate CI logs.
+Independent reviewers inspect frozen code and supplied evidence without editing
+files, running validation or dispatching another reviewer.
 
-Everything that carries the specification stays in the main agent on purpose:
-
-- **Reading the ticket, wiki pages, and linked docs.** The alignment gate, the
-  plan self-review, and every test written in Phase 4 are checked back against the
-  exact wording of the spec. A subagent would hand back a summary, and the
-  distance between that summary and the real text is where scope quietly drifts.
-- **Writing the ticket draft and the MR/PR description.** These are written from
-  context the main agent already holds, and the wording matters. Delegating means
-  re-supplying nearly everything for almost no saving.
-- **The Phase 4 test-first loop.** RED→GREEN cycles run many times in quick
-  succession; a subagent round-trip on each one would stall the loop, and the
-  verification gate requires the main agent to run the command and read its output
-  first-hand.
-
-Phase 5 also asks for the quietest test reporter and keeps only the summary line
-on a green run, expanding the full output only when something fails. A
-`PreToolUse`/`Bash` filter hook — the one in
-[claude-code-starter-kit](https://github.com/muneebrbaig/claude-code-starter-kit#hooks),
-or `rtk` — does the same job automatically for every command; the skill's
-instruction is the fallback for setups without one.
-
-The mechanism that actually keeps the main context lean is the checkpoint ledger
-(`.n2i-dev-cycle/progress.md`) plus memory observations — state is written down as
-each checkpoint lands, so a later session reconstructs it from the ledger and
-`git log` rather than from a long transcript.
+The main session reads the full requirements, drafts the ticket and MR/PR, owns
+the test-first loop and decides how each finding affects scope. It keeps the
+command, exit status, totals and log reference for successful runs. Failures include
+the relevant trace. Full logs stay in ignored local state.
 
 ## Installation
 
 ### Prerequisites
 
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI installed
+- Git and a skill host such as Claude Code or Codex. The setup below uses Claude Code paths.
+- Python 3.9+ with `fcntl` for ledger locking on macOS, Linux or WSL.
 - (Optional) [glab](https://gitlab.com/gitlab-org/cli) for GitLab ticket fetching, or [gh](https://cli.github.com/) for GitHub. If neither installed, paste ticket text / CI logs manually.
 - (Optional) a `PreToolUse`/`Bash` hook that filters noisy build and test output before it reaches context — e.g. the one in [claude-code-starter-kit](https://github.com/muneebrbaig/claude-code-starter-kit#hooks), or `rtk`. Without one, Phase 5 falls back to quiet-reporter instructions (see below).
 
@@ -192,14 +174,11 @@ git clone https://github.com/muneebrbaig/n2i-dev-cycle.git ~/.claude/skills/n2i-
 
 ### Subagents
 
-`agents/` holds six subagents that pin the model and tools for delegated work:
+`agents/` holds six Claude subagents with role-specific models and restricted tools:
 
-- `n2i-unit-runner` (haiku) — final validate run (format, build, unit tests), per side
-- `n2i-e2e-runner` (haiku) — E2E runs
-- `n2i-ci-triage` (sonnet) — root cause for one failing CI job or failure domain
-- `n2i-diff-scanner` (haiku) — read-only diff scan for silenced checks, dead-code candidates and duplicated rules
-- `n2i-doubter` (opus) — read-only adversarial review of a plan or diff, artifact and contract only (architectural class, and bounded class touching a cross-repo contract, export, or persisted format; default on)
-- `n2i-prepush-reviewer` (opus; sonnet for a low-risk bounded diff) — read-only pre-push review
+- `n2i-unit-runner`, `n2i-e2e-runner` and `n2i-diff-scanner` use Haiku.
+- `n2i-ci-triage` uses Sonnet.
+- `n2i-doubter` and `n2i-prepush-reviewer` default to Opus. Bounded standard code reviews use Sonnet where supported.
 
 None has Edit or Write. All six keep Bash (for git, test runners, CI CLIs), so
 "read-only" beyond that rests on each agent's instructions, not on a hard block.
@@ -252,31 +231,18 @@ the project's `.claude/hooks/sync-n2i-skill.sh` in the same change.
 
 ### Choosing a session model
 
-The session model drives how reliably the skill's gates hold. In our evals, Opus followed
-the approval gate, the class line and the ledger resume consistently. Sonnet followed
-them most of the time but skipped steps more often, at roughly half the cost per turn.
-A practical split: run Phases 1–3 (classify, align, plan) on Opus or in plan mode, then
-switch to Sonnet for implementation with `/model`. Subagents already pin their own models,
-so the switch only affects the main session.
+Keep the main session on its starting model. Claude subagents use the tiers above.
+On Codex prefer Astra for high-impact reasoning, Sol for routine work and Luna
+for mechanical tasks. Qwen uses available equivalents. The [role table](references/models.md#named-agents)
+guides selection. Model choice does not add a review or reset a stop.
+A design decision or missing capability can prompt a suggestion to switch models. Context saturation or repeated assumptions can justify a fresh
+session. The skill gives a reason and a handoff. It never changes your session
+automatically. The same scope and remaining budget follow the work.
 
-One bounded ticket (add a range check to a function) run end to end, three turns each:
-
-| Check | Sonnet | Opus |
-|---|---|---|
-| `Class:` line first, approval before code | Yes | Yes |
-| Test-first (RED before GREEN) | Yes | Yes |
-| No mid-phase stops (bounded change) | Yes | Yes |
-| Phase 2 branch | No, stayed on `main` | Yes |
-| Separate Phase 3 plan approval | No, merged into the first gate | Yes |
-| Ledger (`progress.md`) | Not written | Complete, with RED evidence |
-| Pre-push review skipped for a small bounded change | Not shown | Yes |
-| Phase 6 handover | Condensed | Full |
-| Cost for the three turns | about $0.70 | about $1.30 |
-
-Sonnet gets the code and tests right and holds the approval gate, but it compresses the
-surrounding process. If you rely on the ledger or the branch step, use Opus for
-orchestration. These are single runs on one fixture, so read them as a pattern, not a
-benchmark.
+For a proven failed launch with no report, one retry can use the same reservation.
+Rate limits and overload keep the same model. An unavailable model or account
+denial allows an authorized fallback with the required capabilities. A lost report
+requires [explicit recovery](references/review-budget.md#verification-and-recovery).
 
 ### Verify
 
@@ -288,21 +254,32 @@ claude
 # Type /agents — n2i-unit-runner, n2i-e2e-runner, n2i-diff-scanner, n2i-ci-triage, n2i-doubter, n2i-prepush-reviewer should be listed
 ```
 
-### Companion hooks (optional)
+### Companion hooks
 
-`hooks/` holds three Python hooks that enforce lifecycle gates outside the model's
-control. They are additive — the skill's prose gates still work without them.
+Keep the complete skill directory together. The hooks share `hooks/project_context.py`
+for project settings and `hooks/cycle.py` for review reservations and validation
+records. Run the CLI from the target Git root.
 
-| Hook | Event | What it does |
+| Hook | Event | Purpose |
 |---|---|---|
-| `pre-push-secret-scan.py` | `PreToolUse` / Bash | Blocks a `git push` when the outgoing commits, or `.n2i-dev-cycle/config` / `notes.md`, contain something shaped like a secret (AWS/GitHub/Slack tokens, private keys, passwords in URLs, quoted `api_key=`-style assignments). Conservative pattern match, not entropy. The block lists each file:line and, for a false positive, echoes back the exact `git push` for the user to run in their own terminal. |
-| `verify-gate.py` | `Stop` | Heuristic backstop for `references/verification.md`: blocks a stop whose final turn claims a green build/test when no build or test command ran in that turn. Opt-in — drop it if false positives get noisy. |
-| `review-gate.py` | `Stop` | Enforces the Phase 5 exit gate: when the turn edited files in a repo that keeps a `.n2i-dev-cycle/` ledger, it blocks the stop until a review ran after the last edit or a `Phase 5: review skipped (<class>, <reason>)` line was written. A review (an `n2i-prepush-reviewer` dispatch, or `codex exec` in a repo whose config sets `CODEX`) counts only when its prompt holds every standing check from `references/prepush-prompt.md` and every `### ` heading of the repo's `REVIEW_CHECKLIST` file. The block lists only the files edited since the last review that counted, so a later round can cover that delta. It checks that a review ran with the full prompt, not that it was good. Edits made through Bash are not seen. |
+| `pre-push-secret-scan.py` | PreToolUse Bash or explicit `--check` | Require a current scan before publication. |
+| `verify-gate.py` | Stop | Check matching successful evidence before a green claim. |
+| `review-gate.py` | PreToolUse and Stop | Consume reservations and publication approvals, then check findings and readiness at handover. |
 
-All need `python3` (already a Claude Code hooks prerequisite). Merge
-`hooks/settings.snippet.json` into `~/.claude/settings.json`, adding its entries to
-the matching `hooks` arrays rather than replacing what's there. Paths in the
-snippet assume the skill lives at `~/.claude/skills/n2i-dev-cycle`.
+For Claude Code, merge [hooks/settings.snippet.json](hooks/settings.snippet.json)
+into the matching arrays in `~/.claude/settings.json`. Update existing entries in
+place to avoid consuming a reservation twice. Bundled installations use
+[project paths](PROJECT-INSTALL.md).
+
+With interception enabled, the hook consumes the review token. On other hosts,
+run `cycle.py use` once immediately before dispatch. Follow the
+[dispatch protocol](references/review-budget.md) for the token and arguments.
+
+**Publishing requires separate authorization.** Confirm the base, due findings,
+clean reviewed candidate and complete suite evidence. Run a fresh secret scan.
+`cycle.py publish` records approval for one exact command. Without interception,
+use `cycle.py ship` to consume that grant immediately before running the command.
+A commit, push and MR/PR each need their own authorization. See [shipping steps](references/finishing.md).
 
 After changing a hook, run its tests (standard library only, nothing to install):
 `python3 -m unittest discover -s hooks/tests`. The agent files have their own
@@ -315,10 +292,13 @@ the skill does not ship its own.
 
 ## Usage
 
-Every entry point runs Phase 1 first: the skill classifies the work
-(spike / bounded / architectural), and **nothing is branched, planned, or coded until
-you approve the intent** — the ticket draft (discussion mode) or the restated spec
-(everything else).
+For new work, Phase 1 classifies the request as a spike, bounded change or
+architectural change. A bounded low-risk or standard change can combine intent,
+plan, validation, review route and branch choice in one approval. For high-risk or
+architectural work, approve intent first and the independently reviewed plan
+separately. Branch and worktree changes always require explicit permission.
+
+Use `fix:` or `feedback:` to [resume an existing ticket](#feedback--fix-mode) in Phase 7.
 
 ### Discussion / Brainstorm (no ticket yet)
 
@@ -339,11 +319,9 @@ sessions.
 /n2i-dev-cycle 42
 ```
 
-Fetches the ticket via `glab issue view`. Since the planning session starts cold, the
-skill runs an **alignment gate** first — restates the spec in a few bullets and lists
-every gap or ambiguity it sees, and checks each decision it recommends against the
-spec's general rules — then waits for one approval before Phase 2. It does not
-re-brainstorm a finalized ticket.
+The skill fetches the ticket via `glab issue view`, restates the requirements,
+flags gaps and checks proposed decisions against the spec. It asks for the
+approval appropriate to the risk.
 
 ### From a Prompt
 
@@ -380,10 +358,10 @@ Reads migration tracking docs (e.g., `docs/migrate-web.md`), finds the next inco
 /n2i-dev-cycle "fix: dropdown not loading cities after selecting a state"
 ```
 
-Skips planning. Reads `.n2i-dev-cycle/progress.md` and recent `git log` (they outrank
-memory after a compaction), searches memory for prior context, then debugs
-root-cause-first — a failing repro test before the fix, and if three fixes don't hold
-it stops and questions the design rather than trying a fourth.
+Phase 7 reads the matching ledger and recent Git history before editing. It
+preserves earlier decisions and checks the root cause with a failing test.
+Debugging stops at the first cascade or after three unsuccessful hypotheses,
+whichever comes first. Feedback uses the existing review budget.
 
 ## Project Detection
 
@@ -402,28 +380,38 @@ the repo's own `CLAUDE.md` (team conventions) and an optional `.n2i-dev-cycle/no
 
 ### Per-repo config: `.n2i-dev-cycle/`
 
-Each target repo gets a gitignored `.n2i-dev-cycle/` folder at its root holding everything
-repo-scoped the skill generates: `config` (see `n2i-dev-cycle.config.example`), the
-`progress.md` checkpoint ledger, and an optional `notes.md` you write yourself.
+The ignored `.n2i-dev-cycle/` directory at the Git root holds
+[project config](n2i-dev-cycle.config.example), the active `progress.md` ledger,
+`archive/`, `instincts.md` and optional personal `notes.md`. Root config takes
+precedence. If it is missing, the skill looks for a unique legacy config within
+three levels and asks about ambiguous matches. It reads settings as data and
+ignores reviewer settings exported in the shell.
+
+Each ticket starts at F01. Resuming a ticket preserves its IDs. Phase 9 archives
+completed ledgers even without new lessons. The read-only retention report flags
+closed records older than 90 days and triggers duplicate consolidation above 50
+lessons. Startup loads up to five relevant lessons. Deleting archives and promoting
+lessons to the shared skill each require separate explicit approval. See
+`references/improve.md` for the command and exclusions.
 
 `config` keys (all optional, `KEY=value`, one per line):
 
 | Key | Purpose |
 |---|---|
 | `BRANCH_PREFIX` | new-branch prefix (`mb/` → `mb/17-add-foo`); default: git-user initials, else `dev/` |
-| `DEFAULT_SCOPE` | `backend` \| `frontend` \| `both` when both are detected; default: ask |
+| `DEFAULT_SCOPE` | `backend` \| `frontend` \| `both` when both are detected. Infer from requirements or ask if unclear |
 | `FORGE` | `gitlab` \| `github`, overriding remote-URL detection |
 | `DB_ENGINE` | `postgres` (default) \| `sqlserver` \| `auto` — DbUp only |
 | `MIGRATION_DOC` | migration-status doc filename; enables Migration mode |
-| `BACKEND_VALIDATE_CMD`, `FRONTEND_VALIDATE_CMD` | Phase 5 shell snippets for non-.NET/Angular stacks; unset → `dotnet` / `npm` |
-| `E2E_CMD` | Phase 6 e2e runner; unset → the detected runner |
+| `BACKEND_VALIDATE_CMD`, `FRONTEND_VALIDATE_CMD` | Phase 5 command strings resolved into reviewed arguments. Defaults are `dotnet` / `npm` |
+| `E2E_CMD` | Phase 5 e2e runner; unset → the detected runner |
 | `BACKEND_STANDARDS`, `FRONTEND_STANDARDS`, `MIGRATION_STANDARDS` | path to the repo's own convention file (e.g. `backend/CLAUDE.md`); Phase 3 treats it as authoritative over `references/*` |
 | `REVIEW_READ` | space-separated repo files (glossary, standards, conventions) that Phase 3 and every review prompt must read |
 | `REVIEW_CHECKLIST` | one repo file of review rules (`### ` heading per rule) that every pre-push review applies; the review-gate hook checks the prompt holds each heading |
-| `CODEX` | `off` (default) \| `review` \| `plan+review`: Codex runs the review rounds (and the plan review), Opus reviews the full diff once at the end (`references/codex.md`). Sends code to a third-party model; set it only where approved |
-| `CODEX_FALLBACK` | `wait` (default) \| `opus`: what happens when Codex is unavailable |
-| `REVIEW_ROUNDS_MAX` | most Codex fix rounds before stopping to ask; default 3 |
-| `AGY` | `off` (default) \| `review` \| `plan+review`: one read-only Antigravity CLI run on the full diff (and the plan) as an extra opinion; skipped with a ledger line when `agy` is missing or fails (`references/agy.md`). Sends code to Google; set it only where approved |
+| `CODEX` | `off`, `review` or `plan+review` for authorized external reviews |
+| `CODEX_FALLBACK` | `wait` or previously approved `opus` where available |
+| `REVIEW_ROUNDS_MAX` | Shared batch ceiling per stage, default 1. Spare capacity never authorizes continued fixes. |
+| `AGY` | `off`, `review` or `plan+review` for optional parallel opinions |
 | `AGY_MODEL` | model for `agy`; default `gemini-4-hydrogen-medium` |
 
 On the **first run in a repo** (no config found), Phase 1 proposes the file from detected
@@ -441,32 +429,35 @@ Postgres), the skill flags the mismatch and asks before changing the key.
 
 Every run, Phase 1 also confirms `.n2i-dev-cycle/` is still in `.gitignore` and scans an
 existing `notes.md` for accidentally-pasted secrets — its text flows into ledger lines,
-memory, and handover summaries. A warning, never a block.
+memory, and handover summaries. The startup check warns you.
+A failed publication scan blocks shipping.
 
 ## Embedded References
 
-`SKILL.md` is a lean spine — the phase list, detection, input parsing, and the two
-always-on phases (1 Ingest, 2 Branch). Every phase's actual procedure lives in a
-reference it names and loads only when that phase runs, so a discussion- or
-planning-only invocation never pulls in the build, ship, or improve machinery.
-`references/execution.md` is the one always-on reference — loaded once the Phase 3 plan is
-approved, kept through Ship, so discussion and spike runs never pay for it — holding the cross-cutting bits (model selection, delegation, ledger,
-memory milestones).
+`SKILL.md` lists the nine phases and the conditions for reading each reference.
+Use its tables to load only the current phase and applicable procedures. Keep the
+approval gates and review freeze in force throughout the ticket.
 
-**Lifecycle procedure** — one reference per phase (or phase group):
-
+- **`references/models.md`** — Claude tiers, native equivalents and session handoffs
+- **`references/execution.md`** — delegation boundaries and compatibility index
+- **`references/ledger.md`** — ticket checkpoints and resume rules
+- **`references/review-budget.md`** — history reconciliation, command examples, reservations and evidence reuse
+- **`references/findings.md`** — severity, disposition, independent verification and due dates
+- **`references/memory.md`** — optional memory integration
+- **`references/intake.md`** — input modes, scope, configuration and project overrides
+- **`references/branch.md`** — approved branch and worktree choices
 - **`references/brainstorming.md`** — Phase 1: spike/bounded/architectural classification, approval gate, discussion→ticket and spec'd→alignment flows
 - **`references/planning.md`** — Phase 3: implementation-plan format, no-placeholders rule, plan self-review
 - **`references/build-loop.md`** — Phases 4–6: build order + RED→GREEN loop, review checkpoints, validate commands + noise handling + pre-push review, handover summary format
-- **`references/debugging.md`** — Phase 7 (+ Phase 8 CI): root-cause-first steps, boundary instrumentation, 3-fix rule, parallel dispatch, per-finding loop, `fix:` cold-start resume
+- **`references/debugging.md`** — Phase 7 (+ Phase 8 CI): root-cause-first steps, boundary instrumentation, cascade stops, parallel investigation, consolidated fixes, `fix:` cold-start resume
 - **`references/finishing.md`** — Phase 8: ship gate, suite green → base confirm → push + MR → CI → cleanup → final memory + ledger line
 - **`references/improve.md`** — Phase 9: what to distill, instinct shape, near-duplicate search, promotion-to-reference PR, ledger archive
 
 **Discipline (stack-agnostic)** — the iron laws, loaded alongside the phase procedure:
 
 - **`references/tdd.md`** — RED-GREEN-REFACTOR, test-first vs exempt scaffolding, tests that can't go red, rationalization table
-- **`references/doubt.md`** — architectural class (and risky bounded work): fresh-context adversarial review of the plan or a unit, 3-cycle stop
-- **`references/codex.md`** — Codex as a second reviewer when `CODEX` is set: preflight, fallback, plan review, round 1 briefs, capped fix rounds, final Opus gate
+- **`references/doubt.md`** — risk-based plan review
+- **`references/codex.md`** — optional external role and fallback
 - **`references/agy.md`** — Antigravity CLI as a one-run second opinion when `AGY` is set: placement, `scripts/agy-review.sh`, skip on failure, triage
 - **`references/prepush-prompt.md`** — fixed prompt template for the pre-push reviewer: slots, standing checks
 - **`references/verification.md`** — evidence-before-claims gate, claim→proof table
@@ -479,7 +470,7 @@ memory milestones).
 - **`references/migrations.md`** — DbUp, Postgres (default) + SQL Server (`DB_ENGINE=sqlserver`) dialects, naming rules
 - **`references/frontend-standards.md`** — Angular service/component patterns, cascading dropdowns, mobile-first UI, PrimeNG conventions, browser checks for UI verification
 
-**Beyond the references** — files the skill never loads, for people maintaining it:
+**Maintenance and installation**
 
 - **`agents/`** — six subagent definitions (`n2i-unit-runner`, `n2i-e2e-runner`, `n2i-diff-scanner`, `n2i-ci-triage`, `n2i-doubter`, `n2i-prepush-reviewer`); link them into `~/.claude/agents/` (see Installation)
 - **`scripts/install-agents.sh`** — links the agents into `~/.claude/agents/`; re-run after each pull
@@ -488,8 +479,8 @@ memory milestones).
 - **`tests/`** — structural tests for the agents, the install script and startup check, the project hook, doc references, and Contents lists: `python3 -m unittest discover -s tests`
 - **`evals/scenarios.md`** — behavior scenarios with pass/fail checklists, for checking the skill on different models
 
-The standards and discipline references each end with a scoped "Common Mistakes to Avoid"
-list. Project-specific `CLAUDE.md` instructions override on conflict. A repo that keeps its own conventions (often in
+Project-specific `CLAUDE.md` instructions override on conflict. A repo that keeps
+its own conventions (often in
 `backend/CLAUDE.md` etc.) points the `BACKEND_STANDARDS` / `FRONTEND_STANDARDS` /
 `MIGRATION_STANDARDS` config keys at them, and Phase 3 treats those as authoritative.
 
@@ -498,18 +489,20 @@ list. Project-specific `CLAUDE.md` instructions override on conflict. A repo tha
 - **`SKILL.md`** — for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (Claude agent backend)
 - **`SKILL.qwen.md`** — for [Qwen agent](https://www.alibabacloud.com/) (parallel implementation, same lifecycle)
 
-Both variants share the same lifecycle and coding standards. Copy the appropriate manifest into your agent platform.
+Use the complete directory with either manifest. On Qwen or Codex without
+automatic interception, use the same CLI reservations, evidence and secret checks.
+Disclose unavailable enforcement. A manual author review cannot replace independence.
 
 The skill integrates with [claude-mem](https://github.com/anthropics/claude-mem) (if available) to:
 
 - **Search** prior work on the same ticket/feature at the start of each cycle
 - **Record** observations at key milestones (plan approved, handover, shipped; everything else goes to the ledger)
-- **Resume** across sessions. Start a new session with `"fix: ..."` and memory fills in prior context
+- **Resume** across sessions. Start with `"fix: ..."` to recover the ledger and Git history, supplemented by memory when available
 - **Learn** — Phase 9 distills reusable patterns into `.n2i-dev-cycle/instincts.md`, surfaced (stack-filtered) at Phase 1 of later cycles; a recurring one gets proposed as a PR to the matching reference file
 
 ## Using with a different stack
 
-The 8-phase spine and the five discipline references are stack-agnostic. Only the four
+The nine phases and discipline references are stack-agnostic. Only the four
 standards references and a handful of detection/command defaults assume .NET + Angular.
 To run the skill on any other stack — **no fork required**:
 
@@ -519,7 +512,7 @@ To run the skill on any other stack — **no fork required**:
    FRONTEND_VALIDATE_CMD=cd "$FRONTEND" && pnpm lint && pnpm build && pnpm test
    E2E_CMD=npx playwright test
    ```
-   Unset → the skill falls back to `dotnet` / `npm`. Phases 5 and 6 use these.
+   Unset → the skill falls back to `dotnet` / `npm`. Phase 5 uses these.
 
 2. **Point at your conventions** — either fork the four standards files for your stack,
    or (simpler) set `BACKEND_STANDARDS` / `FRONTEND_STANDARDS` / `MIGRATION_STANDARDS`
@@ -532,7 +525,7 @@ To run the skill on any other stack — **no fork required**:
    `MIGRATION_STANDARDS`.
 
 Dynamic Context detection degrades gracefully (`BACKEND=none` / `FRONTEND=none`) when
-it doesn't recognise the stack — nothing to edit there.
+it doesn't recognize the stack — nothing to edit there.
 
 Deeper changes (renaming phases, restructuring the spine) still mean forking `SKILL.md`
 and symlinking your fork into `~/.claude/skills/`.

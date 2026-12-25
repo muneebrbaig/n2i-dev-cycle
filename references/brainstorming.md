@@ -5,12 +5,9 @@ and gates everything after it.
 
 ## Hard Gate
 
-No branch, no plan, no code, no scaffold until the user approves the **intent**:
-- Discussion mode → the ticket / sub-ticket draft.
-- Spec'd mode → the restated spec.
-
-The gate never scales down. What scales is the artifact — two bullets in chat for
-a one-line fix, a written spec for a new subsystem.
+Obtain explicit intent approval before editing. For bounded work combine the
+restatement, plan, route and branch choice. For architecture align intent first.
+A discussion or spike ends in chat unless the user requests more.
 
 ## Classify First
 
@@ -20,7 +17,7 @@ State the class out loud so the user can override it.
 |---|---|---|
 | **Spike** | Feasibility question ("can we…", "is X possible"). Output is an answer, not kept code. | A recommendation. Anything built is labelled throwaway. |
 | **Bounded** | Well-scoped change to a flow that already exists in the repo — a flag, one endpoint, a field, a fix. | Short design in chat, then implement. No spec file. |
-| **Architectural** | New project, new subsystem, or a change that reshapes how components fit or alters an interface others depend on. | Written spec under `docs/`, self-reviewed, user-reviewed, then Phase 3. |
+| **Architectural** | New subsystem or structural contract | Review design in chat. Write a spec only on request. |
 
 When unsure between two, take the heavier one. Hidden complexity found mid-task
 upgrades the class — stop and say so. Nothing downgrades mid-task.
@@ -38,13 +35,10 @@ call notes. We are still deciding what to build.
 1. Explore project context — files, recent commits, the linked doc.
 2. If the request spans multiple independent subsystems, decompose first — name
    the pieces, how they relate, what order. Each piece gets its own ticket.
-3. Ask clarifying questions **one at a time** — purpose, constraints, success
-   criteria. Prefer multiple choice.
+3. Group independent questions. Ask only for decisions that change the plan.
 4. For architectural work, propose 2-3 approaches with trade-offs, lead with your
    recommendation.
-5. Present the design, scaled to complexity. For architectural work, write it to
-   `docs/<date>-<topic>-design.md`, self-review (placeholders, contradictions,
-   scope, ambiguity), then ask the user to review.
+5. Present the design in chat and check for ambiguity, contradictions and scope gaps.
 6. Produce the **ticket / sub-ticket draft** for Product review — title,
    problem, proposed direction, scope (covered vs adjacent-excluded), out of
    scope. PM tone.
@@ -79,6 +73,6 @@ session. This session starts cold.
 - Re-litigating a finalized spec instead of flagging only the unclear parts.
 - Justifying a decision by legacy parity ("as on the desktop") when the spec states a
   general rule that says otherwise.
-- Starting a branch or plan before the user has said yes to the intent.
+- Editing before approval.
 - Treating a new project as bounded because the *kind* of app is familiar — no
   existing flow to change means architectural.

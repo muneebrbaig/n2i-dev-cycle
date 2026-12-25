@@ -86,7 +86,12 @@ Add the skill's local-state folder to `.gitignore` (for `n2i-sec-audit`, `.n2i-s
 - A change pushed to `main` here reaches every engineer within about a week, with no action on their side.
 - To pick one up sooner, delete `.git/n2i-skill-synced` in your clone and start a new Claude session.
 - There is no version pin. A bad push to `main` reaches everyone within a week. If a project needs a gate, track a release tag instead of `main`.
-- The skill repo's `hooks/settings.snippet.json` (secret scan, verify gate) is not wired by this setup. Add it to the project's `settings.json` if you want it.
+- SessionStart alone does not register enforcement. Merge the shipped PreToolUse
+  and Stop entries into project settings with paths under the project's active
+  `.claude/skills/n2i-dev-cycle/hooks/` directory. Use one version of the skill,
+  agents and hooks. Replace stale registrations instead of duplicating them.
+  Restart and verify token consumption and an advisory-only handover using a fixture.
+  On hosts without hooks use the bundled CLI manually. Never skip secret scanning.
 - If the template changes, compare the project's copy and re-copy it. Copies made before the multi-skill version still work for `n2i-dev-cycle` but ignore other `n2i-*` skills, and they print a `fatal:` line when run outside a git repo:
 
   ```bash

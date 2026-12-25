@@ -1,11 +1,6 @@
 # Doubt Review
 
-Read when the Phase 3 plan is drafted (architectural class; bounded class when the
-change touches a contract between two repos, an export, or a persisted format), or at an
-architectural checkpoint (`build-loop.md`). In past use the reviewer's findings were
-adopted over 90% of the time, so it runs by default. Your own context
-agrees with your own plan, so a reviewer who never saw your reasoning is the check
-that can still change direction. The Phase 5 pre-push review comes too late for that.
+Use one independent plan assessment when the risk route calls for it.
 
 ## Contents
 
@@ -17,15 +12,10 @@ that can still change direction. The Phase 5 pre-push review comes too late for 
 
 ## When to Run
 
-Run before the plan is presented, so it costs the user no extra turn. The user can say
-"skip doubt" to turn it off. By class (`brainstorming.md`):
-- **Architectural:** always. A new subsystem, a shared interface, concurrency or ordering,
-  an irreversible step (data migration, public contract).
-- **Bounded:** only when the change touches a contract between two repos, an export, or a
-  persisted format. Skip a rename, a one-field or one-line change that touches none of
-  those, and anything the compiler or a single test settles. The trigger wins: one new
-  field in an export is not skipped.
-- **Spike:** never.
+Review high-risk and architectural decisions before presenting the final plan.
+A bounded change to a contract between two repos, export or persisted format qualifies
+even at one line. Skip spikes, simple renames and other low-risk changes. A request to
+skip doubt can remove optional opinions. Confirm any remaining mandatory review gap.
 
 ## The Cycle
 
@@ -35,23 +25,27 @@ Run before the plan is presented, so it costs the user no extra turn. The user c
    the ticket's acceptance criteria plus the constraints it must meet (tenant isolation,
    standards, `DB_ENGINE`). Leave out your reasoning, your conclusions, and the claim.
    Split a large change first.
-3. **Doubt.** Dispatch `n2i-doubter` (`opus`; falls back to `general-purpose` with
-   `model: opus`, per `execution.md`) with the artifact and the contract only.
+3. **Doubt.** Reserve the routed roles with the same plan digest. Give `n2i-doubter` or an independent native
+   reader the artifact and the contract only. Include the dispatch headers from `references/review-budget.md`. Never include the author's reasoning.
 4. **Reconcile.** Check each finding against the artifact text, then classify it:
    - contract misread: fix the contract wording, not the artifact;
-   - valid and actionable: change the plan or code, then re-validate;
-   - valid trade-off: record it in the ledger and the handover;
+   - valid and actionable: apply the blocker rules and review freeze in `references/findings.md`.
+     Change the plan or code for blockers and user-selected fixes, then re-validate;
+   - valid trade-off: surface material scope decisions. Note optional improvements.
    - noise: note the context the reviewer lacked.
    Disagreement from the reviewer is input to classify, not a verdict either way.
 
-Append one ledger line per cycle: `Phase 3: doubt <n> — <n> actionable, <n> trade-off,
-<n> noise`.
+Assign IDs before triage under Review findings in `references/findings.md`. For the frozen
+batch, have one independent reviewer trace the original counterexample and check for
+regressions. Keep partial mitigations open. Carry each behavioral case
+into an acceptance test through the affected consumer, even if the plan was corrected.
+
+Record the report and reconcile every ID before editing.
 
 ## Stopping
 
-Stop when findings are trivial or already considered, after three cycles (hand the open
-ones to the user), or when the user says to proceed. If two cycles return substantive
-findings but none are actionable, you are re-arguing the design: stop and tell the user.
+One discovery stage. Verify corrected plan blockers once by frozen ID.
+Stop for unresolved decisions, regressions or missing evidence. No automatic arbitration.
 
 ## Rationalizations
 
@@ -67,7 +61,4 @@ findings but none are actionable, you are re-arguing the design: stop and tell t
 
 - The reviewer got your conclusion along with the artifact
 - Findings accepted without checking them against the artifact
-- A fourth cycle
-- Running it on a spike, or on a rename or one-field change that touches no cross-repo
-  contract, export, or persisted format, because it was cheap to ask
-- Skipping it on bounded work that touches a cross-repo contract, an export, or a persisted format
+- Repeating discovery or skipping a routed plan review without reconciling the risk

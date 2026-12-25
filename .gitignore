@@ -10,3 +10,6 @@ __pycache__/
 
 # marketing working context (local)
 .agents/
+
+# Personal maintenance reminders
+/CLAUDE.local.md

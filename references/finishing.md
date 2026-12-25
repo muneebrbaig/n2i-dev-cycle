@@ -5,9 +5,12 @@ otherwise.
 
 ## Step 1 — Full Suite Green
 
-Run the complete suite for the active scope (not `--filter`). Apply the
-`verification.md` gate. Failures → stop, report, fix. The steps below only run on
-a green suite.
+Confirm the base before relying on validation. Compare actual committed and local
+content with the reviewed snapshot. Preserve the Phase 5 review freeze. Reuse
+successful full-suite evidence only for matching inputs. Run missing checks and
+`cycle.py ready`. A focused run cannot replace the complete suite. Check
+`--check-findings` before publication and again after CI changes.
+Add `--due <point>` for the target branch and every piece this merge completes.
 
 ## Step 2 — Confirm Base Branch
 
@@ -17,9 +20,13 @@ that right?" Merging or targeting the wrong base is expensive to undo.
 
 ## Step 3 — Push & MR
 
-```bash
-git push -u origin <feature-branch>
-```
+Only publish the exact authorized command against the reviewed clean candidate.
+Run `python3 <skill-dir>/hooks/pre-push-secret-scan.py --check <confirmed-base>` and stop on any
+failure. Use `cycle.py publish` with `command`, unique `approval` reference and
+`due` array for each authorized external action. With interception append
+`# Cycle-Publish: <token>` to that command. Without it, consume the grant with
+`cycle.py ship` using the same command and token immediately before publishing.
+Do not infer permission for a subsequent push, PR, merge, comment or commit.
 
 Create the MR/PR against the confirmed base with the forge CLI (`glab mr create`
 / `gh pr create`), following the repo's template and conventions. First read the PR
@@ -30,19 +37,28 @@ Phase 5, and list every review finding left unfixed under Known limitations, wit
 reason. After creating it, re-read the description as the forge renders it
 (`gh pr view` / `glab mr view`) and fix stray text. Report the URL.
 
-If migration mode: update the `MIGRATION_DOC` status table **before** the push.
-
-Where the `hooks/pre-push-secret-scan.py` companion hook is installed, it blocks
-this push if the outgoing commits or `.n2i-dev-cycle/` hold something shaped like
-a secret.
+Before recommending merge compare published base, head and complete diff to the
+reviewed snapshot plus verified deltas. A push or changed commit identity cannot
+restart discovery. Stop for uncovered changes, integration risks or missing evidence.
+Recover existing reports. Check only the gap under the shared review limit. Every
+additional blind read requires fresh approval. Recheck remote identity and findings
+before merge. Complete migration status changes before freezing the candidate.
 
 ## Step 4 — CI
 
 Read logs by forge: `glab ci trace` / `gh run view --log-failed`. Root-cause per
 `debugging.md` — no blind re-push. Multiple independent job failures → parallel
-dispatch (`debugging.md`). Fix, re-validate locally, push.
+dispatch for investigation only. Reuse the same batch budget, cascade stop,
+independent verification and publication requirements. Never push automatically.
 
 ## Step 5 — Cleanup (after merge)
+
+Before removing a worktree, check its ignored `.n2i-dev-cycle/` folder. Preserve
+the active ledger, archives and local lessons in the persistent checkout first.
+Verify the copies. If files conflict or the destination is unclear, leave the worktree
+intact and ask. If removal would delete any archived files, list the exact paths
+and obtain separate explicit approval first, even if copies exist elsewhere.
+Otherwise keep that worktree. Never remove the only copy during cleanup.
 
 Only once the MR is merged, and with the user's go-ahead:
 
@@ -58,8 +74,8 @@ list, ask whether to commit, move, or drop them. Never `--force` on your own.
 
 Other local `[gone]` branches → mention them, don't delete unasked.
 
-The checkpoint ledger is **not** archived here — Phase 9 does that as its last
-step, after writing its final line.
+Continue in the checkout holding the preserved ledger. Phase 9 archives it
+after recording the outcome, even if there are no new lessons.
 
 Record a memory observation and a final ledger line (shipped, CI green, merged).
 

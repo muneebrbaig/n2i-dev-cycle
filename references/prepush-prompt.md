@@ -7,6 +7,10 @@ good as your recall, so the review-gate hook (`hooks/review-gate.py`) counts a d
 its prompt (a dispatch, or a `codex exec` prompt file) holds every standing check, plus every `### ` heading of the repo's `REVIEW_CHECKLIST`
 file when config sets one.
 
+Before dispatch the author must remeasure every number in every changed claim,
+including fixes, on the exact named inputs and code path. Supply the evidence with
+`{claims}`. Include applicable human rules without prior reports or verdicts.
+
 ## Slots
 
 - `{ticket}`: ticket number and title
@@ -15,9 +19,10 @@ file when config sets one.
 - `{decisions}`: the decisions approved in the plan
 - `{claims}`: what the change says it does, one line each, for the reviewer to check
 - `{scanner_hits}`: the `n2i-diff-scanner` hit list, or `none`
-- `{round}`: `full` for the first review; for a later round, `delta since round <k>` and the
-  files changed since then (the fixes, and any docs or numbers they touched); `final, full diff`
-  for the Opus gate after Codex rounds (`codex.md`)
+- `{round}`: full for discovery or delta with the exact changed files since the frozen baseline
+- `{token}` and `{role}`: reservation and assigned responsibility
+- `{findings}`: for a delta, start with the IDs on the same line (`F01 F02`), then give
+  each original failure, expected behavior and evidence to check. Use `none` for a blind read.
 - `{checklist}`: the rules of the `REVIEW_CHECKLIST` file, headings included, or `none`
 
 Write `none` for any slot with no value (no ticket, no sibling repo).
@@ -26,31 +31,45 @@ Write `none` for any slot with no value (no ticket, no sibling repo).
 ## Prompt
 
 ```
-Review the local diff against {base} for {ticket}. Spec: {spec}. Sibling: {sibling}.
-Round: {round}. On a delta round, review only those changes, and re-measure every number they
-state on the input and code path the text names.
+Cycle-Review: {token}
+Role: {role}. Read-only. Inspect code and supplied evidence only. Never execute
+validation, mutate files or initiate another review. Identify missing proof.
+Ticket: {ticket}. Spec: {spec}. Base: {base}. Sibling: {sibling}.
+Round: {round}.
+Findings to verify: {findings}.
+For full rounds review the complete local diff. For a delta the diff is only the
+listed fixes since the last check. Apply all checks below within that scope.
+Inspect measurements for changed claims against the named inputs and code path.
+Return evidence per ID and a verdict of resolved, open, partial, regressed or unverified.
+Separate new findings. Flag confirmed behavioral regressions as at least Required.
+Give new evidence for any challenge to a settled decision.
 Approved decisions: {decisions}.
 Diff-scanner hits: {scanner_hits}.
 Read first: {review_read}.
 Claims to check, each against the code and the spec: {claims}.
-Apply every rule of this project checklist to the diff: {checklist}.
-Report every finding with a severity label, whatever its severity.
+Apply the project checklist within the assigned scope: {checklist}.
+Give each finding its source, location, original label, concrete scenario, violated
+contract or prior behavior and impact. Distinguish confirmed failures from suggestions.
 ```
 
 ## Standing checks
 
 Add these to every prompt:
 
+- Check each applicable human reviewer's previous must-fix rule from
+  `.n2i-dev-cycle/instincts.md` against the assigned diff and affected consumers.
+  Use the supplied rules only within the frozen scope.
 - User-visible strings against the repo glossary and its Avoid lists.
-- Each surface that shows a state (a list, a detail view, a badge) has a test asserting it.
+- For affected state surfaces, check that tests assert the intended result.
 - Silent failures (errors swallowed or turned into defaults) and tests that can't go red
   (`tdd.md`).
 - Cost of a user action: does Cancel or Retry restart a download or recompute?
-- The human reviewer's previous must-fix items in `.n2i-dev-cycle/instincts.md`: check the
-  diff for each.
-- Claims written in the spec checked against measured data, not against the spec's own words.
-- Output that depends on the environment: run it under two settings and compare
-  (`diff-review.md`).
+- Check the applicable project rules supplied with the contract.
+- Follow changed output through its consumer. Compare observable behavior against the
+  contract and prior behavior, including off states and boundary cases. Flag a regression
+  even if the approved plan or a passing test expects it.
+- Compare quantitative claims with supplied measurements. Check evidence under
+  two settings for environment-dependent output. Flag missing measurements.
 - Cached or displayed state: when an object is replaced under the same ID, everything cached by
   that ID is invalidated. Caches hold the whole result, metadata included. Component keys carry
   identity, not committed values. A guard that must survive a remount ("save in flight") lives in
@@ -61,9 +80,20 @@ Add these to every prompt:
 - Destructive cleanup: it proves the writer has stopped and the files aren't published before
   deleting, and fails closed. Every new endpoint has a test per role. Untrusted strings are
   sanitized before logging. Seeds and fixtures hold no real credentials.
-- New tests: watch each fail once (break the code, rerun). Assert content specific to the page plus
+- New tests: inspect failure evidence for the intended assertion. Check page-specific content and
   "no failed API responses". A wait after a client-side route change that returns at once, or an
   element a shared layout always renders, proves nothing. Size limits get a test at the boundary
   and one real large input.
+- Production-critical problems: could this change, once live, lose or corrupt stored data, expose
+  one customer's data to another, take the service down or keep it from starting, break clients or
+  jobs already deployed, run a migration that can't be undone, return wrong results without an
+  error, or use unbounded memory, time or money? Trace each through the code, on real data sizes
+  and on data written by earlier versions. Label a confirmed one `Critical`. One that only a later
+  piece can trigger is `Required`: name that piece. Open the report with `Production-critical:`
+  and the finding IDs, or `none` and what you traced.
+- Delta verification only (fix rounds). Recheck the original failures and direct regressions
+  through affected consumers. No discovery review or new acceptance criteria. Apply all
+  standing and project checks to that delta alone. Report incidental serious issues separately
+  with the failing path, violated requirement or prior behavior, and impact.
 - Paths that differ only in case (`Foo.ts` and `foo.tsx`) break case-insensitive checkouts while a
   Linux CI stays green.

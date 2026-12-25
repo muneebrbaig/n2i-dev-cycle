@@ -1,5 +1,57 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Review depth now follows production risk. Bounded low-risk and standard changes can
+  combine intent, plan, validation, review route and branch choice in one approval.
+  High-risk and architectural changes get an independent plan review and parallel
+  contract and execution reviews of the same frozen code.
+- Standard changes get one independent code review. The author consolidates blockers
+  into one test-first fix batch. One focused verification covers the original failures
+  and direct regressions. The routine final blind review is gone.
+- Optional, Nit and FYI findings can stay open without delaying delivery or implying
+  acceptance. Only explicitly selected IDs enter scope. Incomplete verification,
+  a new blocker or the first fix cascade stops further automatic work.
+- The main session keeps its starting model. Named agents retain their assigned tiers.
+  The skill can suggest a stronger model or fresh session while preserving the ticket
+  history. External Codex can fill an assigned role. Antigravity adds an
+  optional parallel opinion.
+- The author runs mutation checks and remeasures changed claims. Read-only reviewers
+  inspect the evidence and apply relevant prior human review rules. Affected E2E
+  tests run before review against a confirmed development or throwaway database.
+
+### Added
+- [Review and validation commands](references/review-budget.md) in `hooks/cycle.py`
+  record reservations, findings, fix budgets and validation results in the ticket
+  ledger. Feedback, CI and publication reuse matching evidence across sessions.
+- [Publication checks](references/finishing.md) bind each approved command to the
+  reviewed snapshot and require a fresh secret scan. Handover checks cover each
+  repository edited during the turn.
+- The [phase guide](SKILL.md#phase-guide) points to the instructions needed for
+  each step, including model selection, finding decisions and recovery.
+
+### Fixed
+- A skipped extra read no longer erases a completed review. Each stale parallel
+  review can be recovered separately. If the base changes before a lost report is
+  replaced, a fresh decision can retire the unused replacement approval.
+- Code findings stay in the code budget. Reopening a finding invalidates its old
+  verification. An identical duplicate preserves the frozen case and an explicit
+  selection survives repeated advisory reports.
+- Full-suite checks distinguish package selection and default test discovery from
+  filters that narrow a test run. Failed edits no longer pull unrelated repositories
+  into handover checks.
+
+### Upgrading
+- Keep the whole skill directory together. Re-run `scripts/install-agents.sh` for a
+  personal Claude Code install. Merge [hooks/settings.snippet.json](hooks/settings.snippet.json)
+  into the existing hook arrays once. Other hosts can use the explicit CLI steps.
+- Keep `.n2i-dev-cycle/progress.md`. Reconcile completed local and published reviews,
+  pending reports and spent batches before resuming. `REVIEW_ROUNDS_MAX` defaults
+  to one batch per stage. A higher setting never authorizes another round by itself.
+- Check the resolved project config before enabling external reviewers. `CODEX` and
+  `AGY` default to `off` and require owner approval to share code.
+
 ## 1.16.0 (2026-12-09)
 
 ### Added

@@ -13,7 +13,7 @@
 BRANCH_PREFIX=mb/
 
 # Default scope when BOTH backend and frontend are detected and no scope token given.
-# One of: backend | frontend | both. Default: ask (skill prompts when unset).
+# One of: backend | frontend | both. Infer from requirements when unset. Ask if unclear.
 # DEFAULT_SCOPE=both
 
 # Force forge instead of auto-detecting from git remote. Optional.
@@ -34,13 +34,14 @@ BRANCH_PREFIX=mb/
 # When unset, the skill auto-detects a .NET solution + an Angular/Node frontend
 # and uses `dotnet` / `npm` commands. Set the keys below for any other stack.
 
-# Validation command(s) per side — a shell snippet run in Phase 5, looped until it
-# exits 0. Include format + build + unit tests for that side. Runs from the repo root
-# ($SLN / $FRONTEND are available). Only the in-scope side's snippet runs.
+# Commands are literal values. Never source the file. Resolve each command into
+# explicit argv in the validation plan. Substitute detected paths for $FRONTEND
+# and $SLN before registering checks. Include lint, nonmutating format, build and
+# full suite where applicable. Reuse successful evidence only with matching inputs.
 # BACKEND_VALIDATE_CMD=cargo fmt --check && cargo build && cargo test
 # FRONTEND_VALIDATE_CMD=cd "$FRONTEND" && pnpm lint && pnpm build && pnpm test
 
-# End-to-end command — run in Phase 6 against the affected specs. Optional.
+# Run affected end-to-end specs before code discovery.
 # E2E_CMD=npx playwright test
 
 # Repo-owned standards files — a path (relative to repo root) to the project's own
@@ -61,20 +62,22 @@ BRANCH_PREFIX=mb/
 # only when its prompt holds every heading. Optional.
 # REVIEW_CHECKLIST=docs/review-checklist.md
 
-# Codex as a second reviewer (references/codex.md). Codex sends the spec, code and diff to a
-# third-party model: set it only where the repo's owner approved that. off (default): Opus
-# does every review. review: Codex runs the Phase 5 rounds. plan+review: also the Phase 3 plan review.
+# External Codex as a routed reviewer (references/codex.md). Codex sends the spec, code and diff to a
+# third-party model. Enable only with owner approval. Off by default. review enables
+# code review, plan+review also enables high-risk plan review. Claude agents use pinned
+# tiers. Other hosts choose native equivalents. Starting Codex never enables an external CLI.
 # CODEX=plan+review
 # When Codex is unavailable (not logged in, usage limit, failing twice): wait (default, ask the
-# user) or opus (run that review on Opus and say so).
+# user) or legacy opus (only with prior approval and that model available).
 # CODEX_FALLBACK=wait
-# Most Codex fix rounds before stopping to ask. Default 3.
-# REVIEW_ROUNDS_MAX=3
+# Shared batch ceiling per stage across providers, feedback, publication and sessions.
+# Default 1. Extra batches still require an explicit decision. Legacy values remain valid.
+# REVIEW_ROUNDS_MAX=1
 
 # Antigravity CLI (agy) as a one-run second opinion (references/agy.md). Adds to the reviews
 # above, never replaces them. Sends the spec, code and diff to Google; the free tier may train
 # on them, so set it only where the repo's owner approved that. off (default): never runs.
-# review: one run on the full diff after the Phase 5 rounds. plan+review: also one on the plan.
+# review: parallel opinion on reviewed code. plan+review: also on routed plans.
 # A missing or failing agy is skipped with a ledger line.
 # AGY=review
 # Model for agy. Default gemini-4-hydrogen-medium (the high model often has no free capacity).

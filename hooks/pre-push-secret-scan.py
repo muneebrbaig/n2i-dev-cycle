@@ -13,8 +13,12 @@ Wire it in after the skill's own hooks — see hooks/settings.snippet.json.
 """
 import json
 import re
+import shlex
 import subprocess
 import sys
+from pathlib import Path
+
+from project_context import config_path, project_root
 
 PATTERNS = [
     ("AWS access key id", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -51,57 +55,77 @@ def scan(text: str, source: str):
     return hits
 
 
-def git(*args) -> str:
+def outgoing(root, base=None):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True, errors="replace",
+                                       stderr=subprocess.DEVNULL, timeout=30).strip("\n")
+
     try:
-        return subprocess.run(
-            ["git", *args], capture_output=True, text=True, timeout=10
-        ).stdout
-    except Exception:
-        return ""
+        if not base:
+            for ref in ("@{u}", "origin/main", "origin/master"):
+                try:
+                    base = git("rev-parse", "--verify", ref + "^{commit}")
+                    break
+                except subprocess.CalledProcessError:
+                    continue
+        if not base:
+            raise ValueError("Cannot determine outgoing commits. Confirm the base first.")
+        start = git("merge-base", base, "HEAD")
+        # Inspect each outgoing change, including content removed by a later commit.
+        return git("log", "--no-ext-diff", "--no-color", "--format=", "-p", "-m", start + "..HEAD")
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise ValueError("Cannot verify outgoing commits") from exc
+
+
+def check(root, base=None):
+    diff = outgoing(root, base)
+    added = "\n".join(line[1:] for line in diff.splitlines()
+                      if line.startswith("+") and not line.startswith("+++ "))
+    hits = scan(added, "outgoing commits")
+    settings = config_path(root)
+    for path in sorted({settings, settings.with_name("notes.md"), root / ".n2i-dev-cycle/notes.md"}):
+        if path.is_file():
+            hits += scan(path.read_text(errors="replace"), str(path.relative_to(root)))
+    return hits
+
+
+def preview(command):
+    """Only a standalone grant request or a single dry run can skip publication hooks."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if len(words) == 4 and Path(words[0]).name == "python3" and Path(words[1]).name == "cycle.py":
+        if words[2] in ("ship", "publish") and re.fullmatch(r"""[^;&|\n$()`]+ '(?:[^']*)'\s*""", command):
+            return True
+    return (words[:2] == ["git", "push"] and "--dry-run" in words
+            and not re.search(r"[;&|\n$()`]", command))
 
 
 def main():
+    if sys.argv[1:2] == ["--check"]:
+        try:
+            hits = check(project_root(), sys.argv[2] if len(sys.argv) == 3 else None)
+        except (ValueError, OSError) as exc:
+            sys.exit(str(exc))
+        sys.exit("\n".join(hits) or 0)
     data = json.load(sys.stdin)
     if data.get("tool_name") != "Bash":
-        sys.exit(0)
+        return
     cmd = data.get("tool_input", {}).get("command", "")
-    if not re.search(r"\bgit\b.*\bpush\b", cmd) or "--dry-run" in cmd:
-        sys.exit(0)
-
-    hits = []
-
-    # Commits not yet on the upstream (fall back to a diff against the default base).
-    upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").strip()
-    if upstream:
-        diff = git("diff", f"{upstream}..HEAD")
-    else:
-        base = "origin/main" if git("rev-parse", "--verify", "-q", "origin/main").strip() else "HEAD~20"
-        diff = git("diff", f"{base}...HEAD")
-    added = "\n".join(l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
-    hits += scan(added, "outgoing commits")
-
-    for path in (".n2i-dev-cycle/config", ".n2i-dev-cycle/notes.md"):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                hits += scan(fh.read(), path)
-        except FileNotFoundError:
-            pass
+    if not re.search(r"\bgit\b.*\bpush\b", cmd) or preview(cmd):
+        return
+    try:
+        root = project_root(data.get("cwd") or ".")
+        hits = check(root)
+    except (ValueError, OSError) as exc:
+        hits = [str(exc)]
 
     if not hits:
         sys.exit(0)
 
-    reason = (
-        "Possible secret in what you're about to push:\n"
-        + "\n".join(hits)
-        + "\n\nDo NOT retry with an env var, `git -c`, or any wrapper — this is a "
-        "hard stop. Show the user the findings above and let them decide:\n"
-        "  - Real secret: they scrub it from the file (and the git history if it's "
-        "already committed) and rotate the credential, then you can push.\n"
-        "  - False positive: they run the push themselves in a terminal (this hook "
-        "only gates the agent):\n"
-        f"      {cmd}\n"
-        "    or they remove the hook from ~/.claude/settings.json."
-    )
+    reason = ("Publication blocked. Check the outgoing range and resolve any secret "
+              "findings before trying again.\n" + "\n".join(hits))
     print(
         json.dumps(
             {

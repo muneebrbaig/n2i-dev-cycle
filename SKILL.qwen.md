@@ -9,9 +9,8 @@ type: skill
 
 Full-lifecycle development skill. 9 phases: Ingest/Classify/Align → Branch → Plan → Implement → Validate → Handover → Feedback → Ship → Improve.
 
-Discipline layer (inline below, no separate files): classification gate, TDD,
-verification gate, systematic debugging, finishing, model selection, checkpoint
-ledger, improve loop.
+This variant uses the same bundled policy, references and ledger as the main manifest.
+Keep the complete skill directory available.
 
 ## Contents
 
@@ -44,7 +43,28 @@ Resolve at runtime via shell commands. Values substituted inline — no shell va
 - **Current branch:** `git branch --show-current`
 - **Git remote:** `git remote get-url origin`
 - **Forge:** derive from remote URL (gitlab/github). CLI: `glab` or `gh` if available.
-- **Config:** `.n2i-dev-cycle/config` at repo root (source-able KEY=VALUE). Keys: `BRANCH_PREFIX`, `DEFAULT_SCOPE`, `FORGE`, `DB_ENGINE`, `MIGRATION_DOC`, and for non-.NET/Angular stacks `BACKEND_VALIDATE_CMD` / `FRONTEND_VALIDATE_CMD` / `E2E_CMD` / `BACKEND_STANDARDS` / `FRONTEND_STANDARDS` / `MIGRATION_STANDARDS`.
+
+Use the active skill directory. On hosts without inline execution run
+`python3 -B "<skill-dir>/hooks/project_context.py"` from the target repo.
+Use the returned root for later commands. Values are detected context. Shell
+variables do not persist across tool calls. Substitute actual paths for `$SLN`,
+`$FRONTEND`, `$FORGE_CLI` and other placeholders each time.
+
+The helper reads hidden files directly. RTK can hide dotfiles in both `find` and
+`grep`. For manual checks use `ls -la` or `rtk proxy find` / `rtk proxy grep`.
+A filtered miss never establishes `CONFIG=none`. Prefer root config, then a unique
+legacy match within depth three. If ambiguous, resolve the target before proceeding.
+Keep the ledger at the Git root. Do not create a second config on a legacy setup.
+
+Treat config as data. Never source it. Resolve the registered commands per
+`references/build-loop.md`. Read the configured standards and `REVIEW_READ` files.
+Include `REVIEW_CHECKLIST` in every assigned review brief.
+Ignore inherited provider settings. CODEX and AGY
+default off, CODEX_FALLBACK to wait and REVIEW_ROUNDS_MAX to 1. FORGE overrides
+remote detection. Use the resolved `MIGRATION_DOCS` path. For an ambiguous or
+missing document ask only when needed. Honor a pinned DB_ENGINE. DB_DETECTED
+reports code evidence separately. Resolve DB_CONFIRM before writing migrations.
+
 - **DB engine:** `DB_ENGINE` from config → else migrator call in `*.cs` (`PostgresqlDatabase(`/`UseNpgsql` vs `SqlDatabase(`/`SqlServerDatabase(`/`UseSqlServer`, `old/` excluded) → else csproj packages (`Npgsql.EntityFrameworkCore`/`dbup-postgresql` vs `EntityFrameworkCore.SqlServer`/`dbup-sqlserver`) → else default `postgres`.
 - **Project overrides:** repo's `.n2i-dev-cycle/notes.md` + `CLAUDE.md` if present. No cross-repo file.
 
@@ -65,7 +85,7 @@ Resolve at runtime via shell commands. Values substituted inline — no shell va
 | `#17` or `17` (bare number) | **Ticket** | `glab issue view` or `gh issue view` → extract title, description, acceptance criteria. If no CLI, ask user to paste ticket. Spec'd mode → run the alignment gate (Phase 1). |
 | `"let's discuss X"`, wiki link, rough `docs/` markdown — no ticket yet | **Discussion** | Run the brainstorming flow (Phase 1) → ticket / sub-ticket draft for Product review. Stop unless told to continue. |
 | `"some description or task"` | **Prompt** | Use as-is for requirements |
-| `"review and continue migration"` | **Migration** | Read migration doc → find first ⬜ sub-phase → use as requirements. If no doc, ask for path. |
+| `"review and continue migration"` | **Migration** | Read the resolved `MIGRATION_DOCS` file → find first ⬜ sub-phase → use as requirements. If no doc, ask for path. |
 | `@path/to/doc.md` | **Document** | Read file → extract requirements |
 | `"fix: [details]"` or `"feedback: [details]"` | **Feedback** | Skip to Phase 7. Search Qwen memory for prior context. |
 
@@ -84,7 +104,7 @@ Leading token of `$ARGUMENTS` may set scope (strip it before mode parsing):
 If no token: infer from detection —
 - BACKEND=none → frontend
 - FRONTEND=none → backend
-- both present → ask user which (default both)
+- both present → honor DEFAULT_SCOPE or infer from requirements. Ask only if ambiguous
 
 `SCOPE` gates later phases:
 - Phase 3 Plan: emit only the matching **Backend** / **Frontend** subsections.
@@ -95,12 +115,38 @@ If no token: infer from detection —
 
 ## Phase 1 — Ingest, Classify & Align
 
-**Hard gate:** no branch, no plan, no code, no scaffold until the user approves
-the intent — the ticket draft (discussion mode) or the restated spec (spec'd mode).
-Ceremony scales with the task; the gate never does: a one-line change gets a
-two-bullet design in chat, then approval. "Just do it", "quick one-liner", or
-"it's trivial" is not approval of the intent — state the class and the restated
-change, then wait.
+**Approval gate.** Before edits wait for approval. For bounded low or standard changes present intent,
+concrete plan, validation, review route and branch choice for one decision. For high-risk or architectural work
+align intent first and approve the reviewed plan separately. Discussions and spikes stay
+read-only unless the user requests an artifact. A task description grants no publishing rights.
+
+**Model choice.** Keep the starting session model for the main session by default.
+Choose role-specific subagents per `references/execution.md`. Use Claude's named
+tiers or the corresponding available Codex or Qwen model for each role. Resolve
+one native model per assignment. Preserve the review budget and freeze across
+model changes. A fresh context independent of the author
+is required for review. On architectural decisions, difficult concurrency or unresolved high-impact
+ambiguity, suggest the strongest available reasoning model once, with the reason.
+Suggest a fresh session if context is saturated, assumptions keep recurring, or an
+independent reader cannot be isolated. Give scope, base, open IDs, evidence and next
+allowed step for a handoff. Keep prior conclusions out of blind briefs. Never switch
+models, start a session or send code to another provider without authorization.
+A suggestion alone does not pause work. A missing mandatory capability does.
+
+**Risk routing.** Classify by consequences before planning and recheck the actual diff.
+A spike ends with advice. Trivial means claim-free prose only. Low means local, reversible
+and well tested. Standard includes ordinary behavior and test-heavy changes. High covers
+auth, tenant isolation, money, deletion, migrations, shared defaults, concurrency, exports,
+persisted formats, public or cross-repo contracts and material resource risk. Architectural
+covers structural changes. Risk overrides size. Split large work in planning when useful.
+Use the higher risk when uncertain. Escalate changes to approved scope.
+
+**Shared policy.** Run `python3 <skill-dir>/hooks/cycle.py` from the target Git root.
+Use the bundled policy with either manifest. See `references/execution.md` for commands,
+migration and the ledger. Resume existing local and published work first. Never reset
+review history on a commit, rebase, push, feedback, model change or new session.
+Without durable state or the required helper, disclose degraded enforcement. Do not
+claim completed independent verification or publish on missing evidence.
 
 **First line of your Phase 1 reply, before anything else, in every mode:**
 `Class: spike | bounded | architectural — <one-line reason>`. Spike = a feasibility
@@ -114,9 +160,8 @@ interface others depend on.
    - **First run (`CONFIG=none`):** propose a `config` from detected values (`DB_ENGINE` from detection — ask "Postgres or SQL Server?" if ambiguous default; `BRANCH_PREFIX` if derivable; `MIGRATION_DOC`/`FORGE` if already known). Show file + path + the `.gitignore` line (`.n2i-dev-cycle/`), ask once. Yes → create folder+file, append `.n2i-dev-cycle/` to repo `.gitignore` if missing (user commits that). No → in-memory for this run, don't re-ask.
    - **Later runs (config exists):** config is source of truth. If explicit `DB_ENGINE` disagrees with current code detection (repo migrated), surface it, ask to update. Never rewrite without consent.
    - Legacy SQL Server `MIGRATION_DOC` source does not change the target dialect.
-   - **Skill-state hygiene** (every run): confirm `.n2i-dev-cycle/` is in the repo's
-     `.gitignore` (add + ask the user to commit if missing). If `.n2i-dev-cycle/notes.md`
-     exists, scan for credential shapes (password in a URL, `Bearer ` tokens, PEM headers,
+   - Confirm state is ignored before use. Ask before editing ignore rules. Scan notes
+     for credential shapes (password in a URL, Bearer tokens, PEM headers,
      long `key=`/`secret=` literals) — its content flows into ledger lines, observations,
      and handover summaries. Warn; don't block.
 
@@ -125,21 +170,22 @@ interface others depend on.
 4. **Classify** — spike / bounded / architectural. Say it out loud so the user can override.
    - **Spike**: feasibility question, output is an answer not kept code.
    - **Bounded**: scoped change to a flow that already exists in the repo. Short design in chat, then implement.
-   - **Architectural**: new project/subsystem, or a change that reshapes interfaces others depend on. Written spec under `docs/`, self-reviewed, user-reviewed, then Phase 3.
+   - Architectural work needs a reviewed design. Write files only when requested.
    - Unsure between two → take the heavier. Hidden complexity mid-task upgrades the class; nothing downgrades.
 
 5. **Search Qwen memory** for prior work on this ticket/topic. Surface relevant
    context. Also read `.n2i-dev-cycle/instincts.md` if present, filtered to the
-   detected stack (`#stack:<stack>`, `#stack:any`) — surface the top ~5 by
+   detected stack (`#stack:<stack>`, `#stack:any`). Load at most five relevant lessons by
    confidence as working rules for this cycle (Phase 9 records them).
 
 6. **Take the path:**
-   - **Discussion mode** (no finalized ticket): explore context, decompose if multi-subsystem, ask clarifying questions one at a time, propose 2-3 approaches for architectural work, present a design (spec doc for architectural). Produce the **ticket / sub-ticket draft** for Product review — problem → proposed direction → scope (covered vs adjacent-excluded) → out of scope, PM tone. **Stop** unless told to continue.
+   - Discussion mode → group necessary questions and present a ticket draft in chat. Stop unless asked to continue.
    - **Spec'd mode** (ticket already Product-reviewed): **alignment gate** — restate in 3-5 bullets (what changes, entities/features/endpoints, `DB_ENGINE`, prior memory), then list every gap / contradiction / ambiguity you actually see. Don't re-brainstorm a finalized spec. One explicit approval, then Phase 2.
 
 7. **Set session title** (if the runtime supports it): `<ticket-number>: <short desc>`.
 
-8. **Start / resume the checkpoint ledger** (see Checkpoint Ledger below). If `.n2i-dev-cycle/progress.md` names this ticket, resume at the first incomplete phase. If it names a *different* ticket whose last line shows shipped/merged, move it to `.n2i-dev-cycle/archive/progress.<slug>.md` and start fresh.
+8. **Start / resume the checkpoint ledger** per Checkpoint Ledger below. Keep
+   archives out of routine context. Read only the matching history for a reopened ticket.
 
 ---
 
@@ -150,8 +196,8 @@ interface others depend on.
 2. Check current branch vs ticket/task:
    - Ticket mode: expected pattern `<BRANCH_PREFIX><ticket-number>-<slug>`
    - If current branch matches → proceed
-   - If `main` or doesn't match → suggest branch name, ask user: create, modify, or "I'll do it myself". In the same question offer isolation: **"branch in place, or an isolated git worktree?"** — default in place for small/medium; worktree for long / risky / multi-session work.
-   - Worktree, only if chosen: detect existing isolation first (`git rev-parse --git-dir` vs `--git-common-dir` differ, not a submodule) → skip if already in one. Else `git worktree add .worktrees/<branch> -b <branch>`; verify `.worktrees/` is gitignored (add + commit the line if missing).
+   - Reuse an approved branch choice or ask once about branch and worktree together.
+   - Confirm isolation and ignore rules before creating a worktree. Leave commits to the user.
    - Never force-create/switch a branch, or create a worktree, without explicit approval.
 
 ---
@@ -211,7 +257,8 @@ method signatures + validation rules, exact routes + auth level, named test case
 Before presenting: re-read the spec, confirm every requirement maps to an item
 (list gaps), check names/signatures are consistent across sections. Fix inline.
 
-**Wait for user approval before proceeding.**
+Apply `references/planning.md` and `references/doubt.md`. Initialize or resume the
+ledger before plan review. Wait only for approval still needed.
 
 ---
 
@@ -248,81 +295,56 @@ test-first unit's ledger line carries the RED proof:
 
 If something breaks — STOP, reassess, inform user, re-plan. No blind pushes.
 
-### Intra-phase checkpoints (scaled by class)
-
-Every stop costs a user turn, so checkpoints scale with the Phase 1 class:
-
-- **Bounded:** no mid-phase stops. Append the ledger line per unit and keep going; the
-  Phase 6 handover is the review stop. One exception: pause before running or applying a
-  migration script, since that is hard to undo.
-- **Architectural:** stop after each unit below, to keep human reviewers and AI agents in
-  sync across machines and sessions.
-- **Either class:** the user can say "no checkpoints" or "checkpoint every unit". Record the
-  choice in the ledger and follow it for the rest of the cycle.
-
-| Checkpoint | After completing |
-|---|---|
-| Backend scaffold | Entity, DTOs, requests, config, migration, DI + wire-up, build clean |
-| Backend service + controller | Methods and endpoints built test-first, all tests green |
-| Frontend | Models, service, list + form components built (test-first where applicable), routes swapped, sidebar/nav wired, `ng build` clean |
-
-At each checkpoint, summarize what was built, **append the ledger line**, and ask: **"[Unit] done. Want to review before I continue?"** The user may review, request changes, push/commit, or say continue. **Never skip ahead silently.**
+Use `references/build-loop.md`. Record progress without routine questions.
+Pause for scope changes, risky irreversible actions or requested checkpoints.
+Prepare affected E2E tests before the candidate freezes.
 
 ---
 
 ## Phase 5 — Validate
 
-**Verification gate:** before saying "green" / "passing" / "done", you must have
-run the exact command **in this message** and read its output — exit code,
-failure count. No "should pass", no run from before the last edit, no "linter
-passed" standing in for "build passed". Same rule before any completion claim
-anywhere in the lifecycle.
-
-Loop until green. If `BACKEND_VALIDATE_CMD` / `FRONTEND_VALIDATE_CMD` is set in
-config, run that snippet for the in-scope side instead of the block below (it
-covers format + build + unit tests, exits non-zero on any failure).
-
-```bash
-# Backend — only if SCOPE includes backend && BACKEND != none
-dotnet format "$SLN"
-dotnet build "$SLN" -v minimal
-dotnet test "$SLN" -v minimal
-
-# Frontend — only if SCOPE includes frontend && FRONTEND != none
-cd "$FRONTEND"
-npm run build
-npm test -- --watch=false
-```
-
-If validation fails: fix → re-run → repeat until green. Never skip failures.
-
-**Keep runner noise out of context.** Use the quietest reporter that still shows
-exit code + failure count (`-v minimal` / `--watch=false`; equivalent flags on
-other stacks). Green run → keep the summary line only. Read full output only on a
-non-zero exit, and only the failing cases. (A token-trimming hook does this
-automatically where installed; this is the fallback.)
+Use `references/build-loop.md` and `references/verification.md`. Check successful
+evidence against code, base, environment and validation inputs. Decisions alone
+never invalidate evidence. Execute only missing checks through the shared policy.
 
 ### Pre-push review
 
-Once green, before Phase 6, scale the review to the Phase 1 class. **Bounded** with a small
-diff (roughly under 100 changed lines) touching no tenant-isolation, auth, or migration code,
-and not mostly tests: skip it, note "review skipped: bounded, small diff" in the handover, run it only if the user
-asks. Otherwise run a code review against the local diff
-(`git diff <base-branch>...HEAD` plus uncommitted work via `git diff HEAD` and untracked
-files via `git status --porcelain`, per SCOPE) — a third-party review skill if
-available, else a manual pass. Reviewing here (before the MR exists) keeps a
-finding a clean amend instead of a fix-up commit in MR history, and avoids a CI
-run against a state you're about to patch. Also flag silent failures (errors
-swallowed or turned into defaults) and tests that can't go red. Handle findings with technical rigor:
-restate, verify against the codebase, push back on wrong / YAGNI. A finding
-that's a real bug goes through Systematic Debugging (root cause first) + TDD
-(failing test first). A finding that a test can't go red is a bug in the test: break
-the app so it should go red, confirm it stays green, fix, and confirm the same break
-now turns it red. Fix accepted findings, re-run the Phase 5 gate.
+Use the quietest reporter that preserves exit status, totals and failure count.
+Keep full logs available. Follow the nonwatch defaults and failure handling in
+`references/build-loop.md` even without an output filter.
+
+**Phase 5 exit gate.** Require current validation per active side, affected E2E,
+`references/diff-review.md` checks, the risk-based review or recorded exemption,
+and independent verification of all fixes. Build code briefs from
+`references/prepush-prompt.md`. Use the shared policy for dispatch and readiness.
+
+**Review freeze.** Collect all routed reports on one frozen candidate before editing.
+Standard gets one independent review. High and architectural work get complementary
+contract and execution reviews in parallel where authorized. Keep production-critical
+checks in every brief. No routine final gate or additional blind read. An extra full
+read needs fresh explicit approval per dispatch. A skip never verifies a fix.
+
+Consolidate IDs by failure. Require evidence and impact. Confirmed behavioral regressions
+are at least Required. Critical and current-change Required close only by disproof or
+independently verified fix. Other Required exceptions need approval by ID and the
+blocker rules in `references/execution.md`. Record Optional, Nit and FYI as noted,
+with no acceptance inferred. Undecided advisories never hold handover, publication or
+archival. Fix only explicitly selected IDs within approved scope.
+
+Freeze one consolidated batch before edits. Test each root cause first, revalidate affected
+inputs and dispatch one independent verification per batch for the original failures and
+direct regressions through affected consumers. Freeze automatic fixes when blockers clear.
+If incomplete, regressed, partial, missing or blocked, stop before another fix or review.
+Report IDs, evidence, impact and remaining budget. Spare rounds grant no permission.
+On unchanged inputs reuse completed checks and verdicts. Run `--check-findings` and
+`cycle.py ready` before handover. Never repeat completed discovery.
 
 ---
 
 ## Phase 6 — Handover
+
+Open with `Review:` and `Production-critical:`. List checks run or skipped with reasons,
+each ID and disposition, and any deferred Required findings with due points.
 
 ### What Changed
 - Files created/modified (grouped by concern)
@@ -338,19 +360,8 @@ now turns it red. Fix accepted findings, re-run the Phase 5 gate.
 - Dependencies on other work
 
 ### E2E Coverage
-Only if an e2e config / `e2e/` dir exists. **Reviewing the change's e2e impact is
-mandatory; a new spec is not always.**
-- Map every touched flow to existing specs.
-- A spec the change **breaks or makes stale** → fix/update it. Not optional,
-  however small the change.
-- A touched flow with **no** spec → build one (test-first), unless it's minor and
-  the user agrees no spec is warranted — record that call in the handover.
-- Run affected specs before Phase 8 **via a subagent** — hand it the minimum
-  (spec paths, `E2E_CMD` or detected runner, DB target: dev or fresh throwaway
-  where supported). It returns pass/fail per spec + traces for failures only; the
-  full runner log stays out of main context. A passing report is not evidence —
-  confirm against the run output it returns. Can't run for real → say so, don't
-  claim coverage.
+Report the affected flows, executed specs and limitations from Phase 5.
+Include compatibility and rollback. Handover introduces no new edits.
 
 ### Memory
 - Append a ledger line with key details.
@@ -362,6 +373,7 @@ mandatory; a new spec is not always.**
 **Before touching any code:** read `.n2i-dev-cycle/progress.md` and
 `git log --oneline -10`, and resume from the ledger's first incomplete phase. **After
 each fix:** append a `Phase 7: <what was fixed> (RED → GREEN)` line to the ledger.
+Apply the Phase 5 review freeze to feedback before starting fixes.
 
 **Systematic debugging (iron law): no fix without root-cause investigation first.**
 Symptom fixes are failure.
@@ -373,27 +385,9 @@ Symptom fixes are failure.
 2. **One hypothesis** — "X is the cause because Y"; test with the smallest change,
    one variable at a time. Didn't work → new hypothesis, don't stack fixes.
 3. **Failing test** that reproduces it (TDD).
-4. **One fix** at the root cause — no bundled refactoring. Re-validate (Phase 5 gate).
-5. Report; append a ledger line.
-
-**Three fixes that don't hold → STOP.** Question the design with the user, don't
-try fix #4.
-
-**Independent findings** (different subsystems, unrelated) → dispatch one agent
-per domain concurrently (one message), each scoped to its domain, "find root
-cause, don't just loosen asserts / bump timeouts", "stay inside this domain",
-"return root cause + proposed fix". Agents share one working tree, so they read
-logs and code only — no local builds or test runs; reproduce in the main agent.
-Not for findings that might share a cause. On return: read each root cause,
-check the proposed fixes don't overlap, apply each one test-first, run the full
-suite.
-
-If starting a new session with `"fix: [details]"`:
-- Read `.n2i-dev-cycle/progress.md` + recent `git log` — they outrank memory
-- Search Qwen memory for prior context
-- Resume from the ledger's first incomplete phase
-
-Repeat until user satisfied.
+4. Apply `references/debugging.md`. Use one consolidated batch, one fix per
+   root cause and one independent verification. Stop immediately on a fix cascade
+   or incomplete verdict. Never use remaining capacity to keep patching.
 
 ---
 
@@ -401,21 +395,12 @@ Repeat until user satisfied.
 
 Only on explicit user request:
 
-1. **Full suite green** — whole suite for the active scope (not filtered),
-   through the Phase 5 gate. Failures stop the ship.
-2. **Confirm the base branch** with the user before the MR.
-3. **Push** (confirm exact command), then create the MR/PR against the confirmed
-   base via forge CLI, repo conventions, PM-tone description. Code review already
-   happened in Phase 5 — should be clean.
-4. **CI failures:** read logs (`glab ci trace` / `gh run view --log-failed`; no
-   CLI → ask user to paste). Root-cause per Systematic Debugging — no blind
-   re-push. Multiple independent job failures → parallel dispatch. Fix,
-   re-validate locally, push.
-5. **Migration mode:** update the migration doc status table before the push.
-6. **After merge** (with the user's go-ahead): `git branch -d <feature-branch>`
-   (never `-D` unasked); `git worktree remove <path>` + `git worktree prune` if
-   one was created in Phase 2. Removal refused (uncommitted files) → show the
-   user, ask; never `--force`.
+Follow `references/finishing.md`. Require complete current validation, explicit
+authorization and a fresh secret scan before publication, including without hosts'
+hooks. Run `--check-findings` with `--due <point>` for the base and each piece.
+Compare the published base, head and complete diff with reviewed work and verified
+deltas. Stop for unreviewed changes. Apply the same freeze to CI repairs.
+Preserve ignored state and archives before any authorized cleanup.
 
 **Save Qwen memory observation + final ledger line** (shipped, CI green, merged).
 The ledger is archived at the end of Phase 9.
@@ -424,55 +409,39 @@ The ledger is archived at the end of Phase 9.
 
 ## Phase 9 — Improve
 
-Runs once, after the branch is merged and Phase 8 cleanup is done. Default-on;
-skip only if the user says so or the cycle produced nothing reusable.
+Run after merge and Phase 8 cleanup, even with no new lessons.
 
-1. **Distill** 1-3 patterns that will recur — a wrong assumption that cost time, a
-   convention you missed, a decision worth not re-litigating. Only if it
-   generalizes past this ticket. Not ticket-specific facts; not things already in
-   General Development Standards → Common Mistakes.
-2. **De-dupe** — read `.n2i-dev-cycle/instincts.md` for a near-duplicate of each.
-   Match → append the ticket to its `Seen:` line and raise confidence one step
-   instead of adding a second entry.
-3. **Record** each new one by appending to `.n2i-dev-cycle/instincts.md` (create it
-   with a `# Instincts` heading if missing):
-   `## <statement>` then `- Trigger:`, `- Confidence: low|med|high`,
-   `- Tags: #stack:… #domain:…`, `- Seen: <ticket> (<date>)`, `- Why: <one line>`.
-4. **Promote** — a matched instinct now at `med`+ confidence →
-   propose a one-line addition to the relevant Common Mistakes list as a PR to the
-   skill repo (exact line shown). Never edit the skill silently.
-5. **Ledger** — final line `Phase 9: <N> instincts recorded[, <M> bumped][, promotion proposed for <X>]`,
-   then archive:
-   `mkdir -p .n2i-dev-cycle/archive && mv .n2i-dev-cycle/progress.md .n2i-dev-cycle/archive/progress.<slug>.md`
-   so the next ticket starts clean.
-
-Instincts live in a file, so this runs whether or not memory is available.
+1. Record up to three reusable lessons in `.n2i-dev-cycle/instincts.md`. Each
+   `## <statement>` has a trigger, confidence, stack and domain tags, dated
+   ticket references and one line of evidence. Update a matching rule once
+   per distinct ticket. Raise confidence from low through med to high on recurrence.
+2. With more than 50 entries, consolidate equivalent local rules. Preserve scope,
+   triggers, dates, evidence, distinct ticket references and the highest supported
+   confidence. Keep unique lessons even above the threshold.
+3. For recurring rules at med or high confidence, show the proposed general wording
+   and target file. Ask before promoting any lesson into the shared skill.
+4. Reconcile all finding IDs. Leave incomplete or uncertain records active. Run the same
+   `--check-findings` command with `--closing <ticket>`: a ticket can't close over its own
+   deferred Required findings.
+   After verified closure append `Phase 9: completed YYYY-MM-DD | <N> lessons recorded, <M> updated`
+   using today's date. Archive `progress.md` under `.n2i-dev-cycle/archive/progress.<safe-slug>.md`.
+   Never overwrite an archive. Use a unique suffix on collision and verify the move.
+5. Only completed archives older than 90 days from their explicit completion date
+   qualify for cleanup. Exclude unresolved, deferred, reopened, undated, malformed
+   and ambiguous records. Show exact paths and ask before deleting any archived
+   ledger. Require separate approval for cleanup and promotion. Do neither without
+   explicit permission. Recheck approved files and skip any that changed.
 
 ---
 
 ## Model Selection
 
-Pick the cheapest model that fits the step; state the model when dispatching a
-subagent (omitted = inherits this session's, usually priciest).
-
-| Work | Model tier |
-|---|---|
-| Scaffolding, migration DDL, single-file mechanical edits, transcription from a detailed plan | cheap / fast |
-| Service/controller/component logic, multi-file integration, test design | standard |
-| Architecture, ambiguous debugging, pre-push review, CI root-cause on a multi-layer failure | most capable |
+Use the session model and capability guidance in Phase 1.
 
 ## Delegation & Context
 
-Delegate to a subagent only **verbose-in / small-conclusion-out and independent**
-work: the Phase 5 final validate run, E2E runs (Phase 6), independent Phase 7 findings / Phase 8 CI jobs (Parallel
-Dispatch), the pre-push review.
-
-Keep in the main agent: **reading the ticket / wiki / linked docs** (the spec is
-what the alignment gate and every Phase 4 test check against — a summary drifts);
-**writing the ticket draft / MR-PR description** (synthesis from context already
-held, wording-sensitive); **the Phase 4 TDD loop** (per-run round-trip stalls it,
-and the gate needs the main agent to run + read the command). The real context
-lever is the checkpoint ledger + memory observations, not delegation.
+Follow `references/execution.md`. Use native independent readers where available.
+The author cannot verify their own fixes. No routine reviewer chains.
 
 ## Checkpoint Ledger
 
@@ -485,11 +454,13 @@ Skip if not in a git repo.
 - Phase 4 intra-phase checkpoints get a line too.
 - Phase 4 test-first units record the RED failure line before the GREEN commit —
   that's where test-first order is proven across sessions/machines.
-- On skill start (Phase 1 step 8): first line matches this ticket → resume at the
-  first incomplete phase. First line is a *different*, already-shipped ticket →
-  move it to `.n2i-dev-cycle/archive/progress.<slug>.md` and start fresh.
-- Phase 9 archives the ledger into `.n2i-dev-cycle/archive/` as its last step, after
-  Phase 8's merge cleanup. Archived copies stay gitignored — delete whenever.
+- Start each new ticket at F01. Preserve IDs, dispositions and concise supporting
+  evidence on resume. Never duplicate full review transcripts.
+- Follow the shared findings, review limits and ledger commands in `references/execution.md`.
+  Preserve approval references, deferred due points and prior verification evidence.
+- Resume the matching ticket at its first incomplete phase. For a different ticket,
+  finish Phase 9 for confirmed merged work first. Protect ongoing work and ask
+  about conflicts. Keep archives gitignored.
 - After compaction, `git log` + this ledger outrank recollection.
 
 ## Discipline Red Flags — Stop
@@ -497,11 +468,9 @@ Skip if not in a git repo.
 - Code before test / "test after achieves the same" / "keep as reference"
 - A GREEN commit with no RED failure line recorded before it
 - A test that stays green if the implementation is wrong: no assertion, mock theater (asserting the mock got what the test set up), asserting its own hard-coded value, snapshot-only coverage of logic
-- "should pass" / "looks right" / "Great!" / "Done!" before running the command
-- Proposing a fix before tracing data flow; fix #4 after three failures
-- Claiming green off a run from before the last edit
+- Claiming success without matching evidence, skipping a cascade stop or continuing after a failed verification
 - Trusting a subagent "success" without reading its diff (propose-only agents: its cited `file:line` evidence)
-- Starting a branch/plan/code before the user approved the intent
+- Editing before approval
 
 ## General Development Standards
 

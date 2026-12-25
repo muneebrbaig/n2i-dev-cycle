@@ -1,33 +1,19 @@
 #!/usr/bin/env python3
-"""Stop hook for the n2i-dev-cycle skill: Phase 5 review gate.
-
-The Phase 5 exit gate says the pre-push review (n2i-prepush-reviewer) runs before the handover,
-or a skip is written to the ledger with its reason. Prose gets skipped under momentum, so this
-hook enforces the order: when the turn edited files inside a repo that keeps a
-`.n2i-dev-cycle/` ledger, and nothing after those edits either dispatched `n2i-prepush-reviewer`
-with the full prompt, ran `codex exec` with it (repos whose config sets `CODEX`), or wrote a
-`Phase 5: review skipped` line, it blocks the stop.
-
-A review counts only when its prompt (for Codex, the command plus the file after `<`) holds
-every standing check from
-`references/prepush-prompt.md`, and every `### ` heading of the file a repo names in
-`REVIEW_CHECKLIST` (its `.n2i-dev-cycle/config`). Only edits made after the last review that
-counted are listed, so a later round can cover just that delta.
-
-It checks that a review ran with the full prompt, not that it was good. Edits made through Bash
-(python, sed) are not seen; Edit, Write and NotebookEdit are. Engages only when the transcript
-mentions `n2i-dev-cycle`. False positive: write the skip line with its reason, or drop the hook.
+"""Reconcile findings and enforce managed reviewer dispatch and readiness.
+Legacy full-review checks are read-only. New tickets reserve through cycle.py.
 """
 import json
 import os
 import re
 import sys
+import subprocess
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
-EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
-SKIP_LINE = re.compile(r"Phase 5: review skipped")
+from project_context import config, config_path
+
 TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "references", "prepush-prompt.md")
-CHECKLIST_KEY = re.compile(r"""^\s*REVIEW_CHECKLIST=["']?([^"'\n]+?)["']?\s*$""", re.M)
-CODEX_KEY = re.compile(r"""^\s*CODEX=["']?(review|plan\+review)["']?\s*$""", re.M)
+WAITS = re.compile(r"ticket (\S+), due ([^:]*[^:\s])\s*: (\S.*)")
 PROMPT_FILE = re.compile(r"""<\s*["']?([^"'\s]+)""")
 
 
@@ -37,7 +23,9 @@ def squash(text):
 
 def ledger_root(path):
     """The directory holding .n2i-dev-cycle/progress.md above `path`, or None."""
-    folder = os.path.dirname(os.path.abspath(path))
+    folder = os.path.abspath(path)
+    if not os.path.isdir(folder):
+        folder = os.path.dirname(folder)
     while True:
         if os.path.isfile(os.path.join(folder, ".n2i-dev-cycle", "progress.md")):
             return folder
@@ -50,7 +38,7 @@ def ledger_root(path):
 def standing_checks():
     """The bullets under '## Standing checks' in the prompt template, whitespace collapsed."""
     try:
-        text = open(TEMPLATE, encoding="utf-8").read()
+        text = Path(TEMPLATE).read_text()
     except OSError:
         return []
     section = text.split("## Standing checks", 1)[1:]
@@ -65,26 +53,19 @@ def standing_checks():
     return [squash(b) for b in bullets]
 
 
-def config_text(root):
-    try:
-        return open(os.path.join(root, ".n2i-dev-cycle", "config"), encoding="utf-8").read()
-    except OSError:
-        return ""
-
-
 def codex_enabled(root):
-    return bool(CODEX_KEY.search(config_text(root)))
+    return config(config_path(root)).get("CODEX") in ("review", "plan+review")
 
 
 def checklist_headings(root):
     """`### ` headings of the repo's REVIEW_CHECKLIST file. A named file that is missing is a heading
     no prompt can hold, so the gate stays shut until the config or the file is fixed."""
-    match = CHECKLIST_KEY.search(config_text(root))
-    if not match:
+    name = config(config_path(root)).get("REVIEW_CHECKLIST")
+    if not name:
         return []
-    path = os.path.join(root, match.group(1).strip())
+    path = os.path.join(root, name)
     try:
-        text = open(path, encoding="utf-8").read()
+        text = Path(path).read_text()
     except OSError:
         return ["REVIEW_CHECKLIST file not found: " + path]
     return [squash(line[4:]) for line in text.splitlines() if line.startswith("### ")]
@@ -96,7 +77,7 @@ def codex_prompt(use):
     match = PROMPT_FILE.search(command)
     if match:
         try:
-            command += "\n" + open(os.path.expanduser(match.group(1)), encoding="utf-8").read()
+            command += "\n" + Path(match.group(1)).expanduser().read_text()
         except OSError:
             pass
     return command
@@ -104,16 +85,287 @@ def codex_prompt(use):
 
 def missing_from_prompt(prompt, roots):
     """What a review prompt lacks; an empty list means it counts as the review."""
+    delta = re.search(r"(?im)^\s*Round:\s*delta\b", prompt)
+    batch = re.search(r"(?im)^\s*Findings to verify:[ \t]*F[0-9]+\b", prompt)
     prompt = squash(prompt)
     required = standing_checks()
     for root in sorted(roots):
         required += checklist_headings(root)
-    return [item for item in required if item not in prompt]
+    missing = [item for item in required if item not in prompt]
+    if delta and not batch:
+        missing.append("finding IDs after 'Findings to verify:' for the delta")
+    return missing
+
+
+def deferred_required(path):
+    """(ID, ticket, due point, reason) of each Required finding whose last ledger line defers it."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return []
+    blockers, waits = set(), {}
+    for line in lines:
+        fields = [part.strip() for part in line.split("|")]
+        match = re.fullmatch(r"Finding (F[0-9]+)", fields[0])
+        if not match or len(fields) != 4:
+            continue
+        key = match.group(1)
+        waits.pop(key, None)
+        if fields[1] == "open" and fields[2] in ("Critical", "Required"):
+            blockers.add(key)
+        wait = WAITS.fullmatch(fields[2])
+        if fields[1] == "deferred" and key in blockers and wait:
+            waits[key] = (key, *wait.groups())
+    return sorted(waits.values())
+
+
+def archives(path):
+    return sorted((Path(path).parent / "archive").glob("progress.*.md"))
+
+
+def waiting_findings(path):
+    """Deferred Required findings of this ledger and of the archived ones beside it."""
+    found = deferred_required(path)
+    for old in archives(path):
+        found += [(f"{key} in archive/{old.name}", *rest) for key, *rest in deferred_required(old)]
+    return found
+
+
+def same_point(a, b):
+    a, b = (re.sub(r"[^a-z0-9]", "", re.sub(r"^\s*due\s+", "", text.casefold())) for text in (a, b))
+    return a == b
+
+
+def same_ticket(a, b):
+    """Compare by number, so #20, org/repo#20 and an issue URL match. A clash between repos blocks."""
+    a, b = (re.sub(r".*?([0-9]+)/?$", r"\1", text.strip()) for text in (a, b))
+    return a == b
+
+
+def record_full_review(fields, number, reviews, fixed_at):
+    """Count full reads by approved scope, including earlier reports in a shared ledger."""
+    if len(fields) != 3 or not all(fields):
+        return f"Invalid Full review on line {number}"
+    _, scope, basis = fields
+    history = reviews.setdefault(scope, [])
+    prior = re.fullmatch(r"prior line ([1-9][0-9]*)", basis)
+    material = re.fullmatch(r"material fix (F[0-9]+): \S.*", basis)
+    if prior:
+        source = int(prior.group(1))
+        if source >= number or (history and source <= history[-1][0]):
+            return f"Invalid prior review reference on line {number}"
+        number = source
+    elif material and len(history) == 1:
+        key = material.group(1)
+        if fixed_at.get(key, 0) <= history[0][0]:
+            return f"{key} needs a verified fix since the first blind read"
+    elif history or basis != "initial":
+        if not basis.startswith("user approved ") or any(previous == basis for _, previous in history):
+            return f"{scope}: full review needs fresh user approval on line {number}"
+    history.append((number, basis))
+    return ""
+
+
+def record_origins(origins, event):
+    # Unattributed feedback and any ID seen in code belong to the code budget.
+    if event.get("action") == "report":
+        for key in event.get("ids", []):
+            if key not in origins or event["stage"] == "code":
+                origins[key] = event["stage"]
+
+
+def check_findings(path, *, archive=False, review=None):
+    """Reconcile all review rounds in one ticket's append-only progress ledger."""
+    try:
+        with open(path, encoding="utf-8") as ledger:
+            lines = ledger.read().splitlines()
+    except (OSError, UnicodeError) as error:
+        return str(error)
+
+    if review is not None:
+        lines.append(review)
+
+    if archive:
+        marker = re.fullmatch(r"Phase 9: completed (\d{4}-\d{2}-\d{2}) \| .+", lines[-1] if lines else "")
+        if not marker:
+            return "Missing completion date"
+        try:
+            completed = date.fromisoformat(marker.group(1))
+        except ValueError:
+            return "Invalid completion date"
+        today = datetime.now(timezone.utc).astimezone().date()
+        if completed >= today - timedelta(days=90):
+            return "Within retention period"
+
+    inventory = set()
+    recorded = False
+    findings = {}
+    blockers = set()
+    critical = set()
+    current = set()
+    managed = False
+    reviews = {}
+    fixed_at = {}
+    origins, openings, frozen, receipts = {}, {}, {}, {}
+    batches, reports = set(), set()
+    for number, line in enumerate(lines, 1):
+        fields = [part.strip() for part in line.strip().split("|")]
+        label = fields[0]
+        if label == "Cycle":
+            managed = True
+            try:
+                event = json.loads(line.partition("|")[2])
+                record_origins(origins, event)
+                if event["action"] == "batch":
+                    if event["batch"] in batches:
+                        return f"Duplicate batch on line {number}"
+                    batches.add(event["batch"])
+                    for key in event["cases"]:
+                        if (findings.get(key) in ("open", "selected")
+                                and origins.get(key, "code") == event["stage"]):
+                            frozen[key] = (event["stage"], event["batch"])
+                elif event["action"] == "report" and event["role"] == "verify":
+                    if event["token"] in reports:
+                        return f"Duplicate verification on line {number}"
+                    reports.add(event["token"])
+                    for key, verdict in event["verdicts"].items():
+                        if frozen.get(key) != (event["stage"], event["batch"]):
+                            return f"{key} verification outside its frozen batch"
+                        if verdict == "resolved":
+                            receipts[key] = (event["proof"][key].strip(),
+                                             f"verified by {event['token']} @ {event['snapshot']}")
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return f"Invalid cycle event on line {number}"
+            continue
+        if label == "Full review":
+            error = record_full_review(fields, number, reviews, fixed_at)
+            if error:
+                return error
+            continue
+        if label == "Review IDs":
+            if len(fields) != 2 or not fields[1]:
+                return f"Invalid Review IDs on line {number}"
+            recorded = True
+            if fields[1] != "none":
+                inventory.update(fields[1].split())
+            continue
+        if (archive and label.startswith("Finding ")
+                and ("|" not in line or not re.fullmatch(r"Finding F[0-9]+", label))):
+            return f"Unrecognized finding on line {number}"
+        if not label.startswith("Finding F") or "|" not in line:
+            continue
+        key = label.split()[-1]
+        if not re.fullmatch(r"F[0-9]+", key) or len(fields) != 4 or not all(fields):
+            return f"Invalid {label} on line {number}"
+        _, state, basis, evidence = fields
+        if state == "open":
+            origins.setdefault(key, "code")
+            if findings.get(key) == "selected" and basis in ("Optional", "Nit", "FYI"):
+                continue
+            if findings.get(key) == "open" and openings.get(key) == (basis, evidence):
+                continue
+            openings[key] = (basis, evidence)
+            fixed_at.pop(key, None)
+            if basis not in ("Critical", "Required", "Nit", "Optional", "FYI"):
+                return f"{key} needs a severity"
+            if basis in ("Critical", "Required"):
+                blockers.add(key)
+            if basis == "Required":
+                if evidence.startswith("current:"):
+                    current.add(key)
+                elif managed and not evidence.startswith(("later:", "external:")):
+                    return f"{key} needs current:, later: or external: origin"
+            if basis == "Critical":
+                critical.add(key)
+        elif findings.get(key) not in ("open", "noted", "selected"):
+            return f"{key} needs an open entry before disposition"
+        elif key in critical and state in ("accepted", "deferred"):
+            return f"{key} is Critical: only a verified fix or a disproof closes it"
+        elif key in current and state in ("accepted", "deferred"):
+            return f"{key} belongs to the current change"
+        elif state in ("selected", "noted"):
+            if key in blockers or findings[key] == "selected":
+                return f"{key} cannot be treated as advisory"
+            if state == "selected" and not basis.startswith(f"user approved {key} "):
+                return f"{key} selection needs approval by ID"
+        elif state == "fixed":
+            if not re.fullmatch(r"verified by (?!self @|author @).+ @ .+", evidence, re.IGNORECASE):
+                return f"{key} needs independent verification at the reviewed revision"
+            if managed and receipts.get(key) != (basis, evidence):
+                return f"{key} needs a fresh independent report for this opening"
+            fixed_at[key] = number
+        elif state == "accepted":
+            named = f"user approved {key} " if key in blockers else "user approved "
+            if not basis.startswith(named):
+                return f"{key} needs '{named}<decision reference>'"
+        elif state == "deferred":
+            if key in blockers:
+                if not WAITS.fullmatch(basis) or not evidence.startswith(f"user approved {key} "):
+                    return (f"{key} is Required: defer it only as 'ticket <ID>, due <point>: <reason>"
+                            f" | user approved {key} <decision reference>'")
+            elif not basis.startswith("ticket ") or not evidence.startswith("user approved "):
+                return f"{key} needs a ticket and user approval"
+        elif state != "rejected":
+            return f"Unknown disposition for {key} on line {number}"
+        if state in ("fixed", "accepted", "deferred", "rejected"):
+            origins.pop(key, None)
+        frozen.pop(key, None)
+        receipts.pop(key, None)
+        findings[key] = state
+
+    if review is not None:
+        return "Use cycle.py reserve on managed tickets" if managed else ""
+    if not recorded:
+        return "Missing Review IDs inventory"
+    unresolved = inventory.symmetric_difference(findings)
+    unresolved.update(key for key, state in findings.items()
+                      if state == "selected" or (state == "open" and key in blockers))
+    if archive:
+        unresolved.update(key for key, state in findings.items() if state in ("open", "deferred"))
+    if unresolved:
+        return "Missing or unresolved findings: " + ", ".join(sorted(unresolved))
+    return ""
+
+
+def check_ledgers(path):
+    """Check this ledger, and each archived one beside it that has deferred a finding."""
+    errors = [check_findings(path)]
+    for old in archives(path):
+        try:
+            holds_deferral = re.search(rb"\|\s*deferred\s*\|", old.read_bytes())
+        except OSError as error:
+            errors.append(str(error))
+            continue
+        error = check_findings(old) if holds_deferral else ""
+        if error:
+            errors.append(f"archive/{old.name}: {error}")
+    return "\n".join(filter(None, errors))
+
+
+def retention_report(state):
+    """List candidates only. Never modify lessons, ledgers or the shared skill."""
+    if not state.is_dir() or state.is_symlink():
+        sys.exit("Expected a local .n2i-dev-cycle directory")
+    lessons = state / "instincts.md"
+    count = 0
+    if lessons.is_file() and not lessons.is_symlink():
+        with lessons.open(encoding="utf-8") as stream:
+            count = sum(line.startswith("## ") for line in stream)
+    archive = state / "archive"
+    candidates = []
+    if archive.is_dir() and not archive.is_symlink():
+        for path in sorted(archive.glob("progress.*.md")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            if not check_findings(path, archive=True):
+                candidates.append(path.name)
+    return {"lesson_count": count, "consolidation_due": count > 50, "cleanup_candidates": candidates}
 
 
 def tool_uses_this_turn(events):
-    """Assistant tool_use blocks since the last real user message, oldest first."""
+    """Current-turn calls, excluding only those with a matching explicit failure."""
     uses = []
+    failed = set()
     for e in reversed(events):
         content = (e.get("message", {}) or {}).get("content", [])
         if e.get("type") == "user":
@@ -122,84 +374,171 @@ def tool_uses_this_turn(events):
             )
             if not is_result:
                 break
+            failed.update(b["tool_use_id"] for b in content if isinstance(b, dict)
+                          and b.get("type") == "tool_result" and b.get("is_error") is True
+                          and b.get("tool_use_id"))
         if e.get("type") == "assistant" and isinstance(content, list):
-            uses.extend(b for b in reversed(content) if isinstance(b, dict) and b.get("type") == "tool_use")
+            uses.extend(b for b in reversed(content) if isinstance(b, dict)
+                        and b.get("type") == "tool_use" and b.get("id") not in failed)
     uses.reverse()
     return uses
 
 
-def is_reviewer(use):
-    return use.get("name") in ("Agent", "Task") and (use.get("input") or {}).get("subagent_type") == "n2i-prepush-reviewer"
+def turn_roots(events, cwd):
+    roots = {ledger_root(cwd)}
+    for block in tool_uses_this_turn(events):
+        if block.get("name") in ("Edit", "Write", "NotebookEdit"):
+            args = block.get("input") or {}
+            path = args.get("file_path") or args.get("notebook_path")
+            if path:
+                roots.add(ledger_root(os.path.join(cwd, path)))
+    return sorted(roots - {None})
 
 
-def is_codex(use):
-    return use.get("name") == "Bash" and "codex exec" in str((use.get("input") or {}).get("command", ""))
+def handover(events):
+    """The text of a handover message that ends the turn, or an empty string."""
+    for event in reversed(events):
+        if event.get("type") == "user":
+            return ""
+        if event.get("type") == "assistant":
+            content = event.get("message", {}).get("content", [])
+            for block in reversed(content):
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text = block.get("text", "")
+                    return text if re.search(r"(?im)^[#* ]*Review(?:\*\*)?[:\n]", text) else ""
+    return ""
 
 
-def is_skip(use):
-    return use.get("name") == "Bash" and bool(SKIP_LINE.search(str((use.get("input") or {}).get("command", ""))))
+def before_tool(data):
+    import cycle
+    tool = data.get("tool_name")
+    inp = data.get("tool_input", {})
+    root = ledger_root(data.get("cwd") or os.getcwd())
+    if not root:
+        return
+    path = Path(root) / ".n2i-dev-cycle/progress.md"
+    command = inp.get("command", "")
+    prompt = inp.get("prompt", "")
+    if tool == "Bash":
+        if cycle.PUSH["preview"](command):
+            return
+        if re.search(r"\bgit\s+push\b|\b(?:gh pr|glab mr)\s+create\b", command):
+            match = re.search(r"\s+# Cycle-Publish: ([a-f0-9]+)\s*$", command)
+            if not match:
+                raise ValueError("Confirm publication and reserve the exact command with cycle.py publish")
+            cycle.transition(path, "ship", dict(token=match[1], command=command[:match.start()]))
+            return
+        if "codex exec" in command:
+            if not codex_enabled(root):
+                raise ValueError("External Codex review is off")
+            prompt = codex_prompt({"input": inp})
+        elif "agy-review.sh " in command:
+            if config(config_path(root)).get("AGY") not in ("review", "plan+review"):
+                raise ValueError("External AGY review is off")
+            prompt = command
+        else:
+            return
+    elif inp.get("subagent_type") not in ("n2i-prepush-reviewer", "n2i-doubter") and "Cycle-Review:" not in prompt:
+        return
+    match = re.search(r"Cycle-Review: ([a-f0-9]{32})\b", prompt)
+    if not match:
+        raise ValueError("Reserve the review before dispatch")
+    status = cycle.transition(path, "status", {})
+    slot = next((s for s in status["pending"] if s["token"] == match[1]), None)
+    if not slot:
+        raise ValueError("Missing review reservation")
+    if (slot["role"] == "opinion") != ("agy-review.sh " in command):
+        raise ValueError("Wrong reviewer role")
+    if slot["role"] != "opinion" and not re.search(rf"(?m)^Role: {slot['role']}\b", prompt):
+        raise ValueError("Prompt role does not match reservation")
+    if slot["stage"] == "code" and slot["role"] != "opinion":
+        missing = missing_from_prompt(prompt, {root})
+        if missing:
+            raise ValueError("Missing checks: " + ", ".join(missing))
+    if slot["role"] == "verify":
+        batch = cycle.transition(path, "status", {"stage": slot["stage"]})["batch"]
+        ids = re.search(r"(?im)^Findings to verify:\s*([^\n]+)", prompt)
+        if not ids or set(re.findall(r"\bF\d+\b", ids[1])) != set(batch["cases"]) or not re.search(r"(?im)^Round: delta", prompt):
+            raise ValueError("Use only the frozen IDs and delta")
+    cycle.transition(path, "use", dict(token=match[1]))
 
 
 def main():
     data = json.load(sys.stdin)
-    if data.get("stop_hook_active"):
-        sys.exit(0)
-    path = data.get("transcript_path")
-    if not path:
-        sys.exit(0)
-    try:
-        lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
-    except OSError:
-        sys.exit(0)
-    events = []
-    for ln in lines:
+    if data.get("hook_event_name") == "PreToolUse" or data.get("tool_name"):
         try:
-            events.append(json.loads(ln))
+            before_tool(data)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                             "permissionDecision": "deny", "permissionDecisionReason": str(exc)}}))
+        return
+    if data.get("stop_hook_active") or not data.get("transcript_path"):
+        return
+    try:
+        lines = Path(data["transcript_path"]).read_text(errors="replace").splitlines()
+    except OSError:
+        return
+    events = []
+    for line in lines:
+        try:
+            events.append(json.loads(line))
         except ValueError:
             pass
     if not any("n2i-dev-cycle" in json.dumps(e) for e in events):
-        sys.exit(0)
-
-    pending = {}  # edited file -> its ledger root, for edits since the last review that counted
-    missing = []
-    for use in tool_uses_this_turn(events):
-        inp = use.get("input") or {}
-        if use.get("name") in EDIT_TOOLS:
-            target = inp.get("file_path") or inp.get("notebook_path")
-            root = ledger_root(target) if target else None
-            if root:
-                pending[os.path.abspath(target)] = root
-        elif pending and is_skip(use):
-            pending, missing = {}, []
-        elif pending and is_reviewer(use):
-            missing = missing_from_prompt(str(inp.get("prompt", "")), set(pending.values()))
-            if not missing:
-                pending = {}
-        elif pending and is_codex(use) and all(codex_enabled(r) for r in pending.values()):
-            missing = missing_from_prompt(codex_prompt(use), set(pending.values()))
-            if not missing:
-                pending = {}
-    if not pending:
-        sys.exit(0)
-
-    files = sorted(os.path.relpath(f, root) for f, root in pending.items())
-    reason = (
-        "Review gate (Phase 5 exit gate): ledger-repo files changed since the last pre-push "
-        "review this turn: " + ", ".join(files[:8]) + (" …" if len(files) > 8 else "") + ". "
-        "Dispatch n2i-prepush-reviewer, or run codex exec where the repo sets CODEX "
-        "(references/codex.md), with the prompt from references/prepush-prompt.md (every "
-        "standing check word for word, plus the REVIEW_CHECKLIST headings when the repo sets one); "
-        "a later round may cover only these files' changes. Or append "
-        "'Phase 5: review skipped (<class>, <reason>)' to the repo's .n2i-dev-cycle/progress.md. "
-        "Size the skip on the change since the last review, not the whole branch: a docs-only "
-        "change that adds or alters no number or claim may be skipped as 'docs-only'; one over "
-        "~100 lines, or touching auth, tenant or migration code, cannot be skipped."
-    )
-    if missing:
-        reason += " The last review prompt lacked: " + "; ".join(item[:60] for item in missing) + "."
-    print(json.dumps({"decision": "block", "reason": reason}))
-    sys.exit(0)
+        return
+    report = handover(events)
+    if not report or re.search(r"(?im)^Review:\s*(blocked|in progress)\b", report):
+        return
+    for root in turn_roots(events, data.get("cwd") or os.getcwd()):
+        ledger = Path(root) / ".n2i-dev-cycle/progress.md"
+        try:
+            error = check_ledgers(ledger)
+            if not error:
+                import cycle
+                if cycle.read_events(ledger.read_text()):
+                    cycle.transition(ledger, "ready", {})
+                unnamed = [name for name, *_ in waiting_findings(ledger)
+                           if not re.search(rf"\b{name.split()[0]}\b", report) or name.split("/")[-1] not in report]
+                if unnamed:
+                    error = "The handover does not list deferred Required findings: " + ", ".join(unnamed)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+            error = str(exc)
+        if error:
+            print(json.dumps({"decision": "block", "reason": f"{root}: {error}"}))
+            return
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--check-full-review"]:
+        if len(sys.argv) != 5 or any(not arg.strip() or re.search(r"[|\r\n]", arg) for arg in sys.argv[3:]):
+            sys.exit("Usage: --check-full-review PATH SCOPE BASIS")
+        # Older ledgers allowed one extra read for a material fix.
+        if sys.argv[4].strip().startswith(("prior ", "material fix ")):
+            sys.exit("Historical records only. Another full review needs fresh user approval.")
+        entry = f"Full review | {sys.argv[3].strip()} | {sys.argv[4].strip()}"
+        error = check_findings(sys.argv[2], review=entry)
+        if error:
+            sys.exit(error)
+        print(entry)
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--retention-report":
+        print(json.dumps(retention_report(Path(sys.argv[2]))))
+        sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == "--check-findings":
+        options = sys.argv[3:]
+        if (len(sys.argv) < 3 or len(options) % 2 or not all(value.strip() for value in options)
+                or not set(options[::2]) <= {"--due", "--closing"}):
+            sys.exit("Usage: --check-findings PATH [--due POINT]... [--closing TICKET]...")
+        chosen = list(zip(options[::2], options[1::2]))
+        waiting = waiting_findings(sys.argv[2])
+        reached = [name for name, ticket, point, _ in waiting
+                   if any(same_point(point, value) if option == "--due" else same_ticket(ticket, value)
+                          for option, value in chosen)]
+        error = check_ledgers(sys.argv[2])
+        if reached:
+            error = "\n".join(filter(None, [error, "Deferred Required findings are due now: " + ", ".join(reached)]))
+        if not error and waiting:
+            print("Deferred Required findings:\n" + "\n".join(
+                f"{name} (ticket {ticket}, due {point}): {why}" for name, ticket, point, why in waiting))
+        sys.exit(error or 0)
     main()

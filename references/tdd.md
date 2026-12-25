@@ -2,6 +2,17 @@
 
 Read in Phase 4 and for every bug fix (Phase 7).
 
+## Contents
+
+- The Iron Law
+- What Is Test-First vs Exempt
+- The Cycle
+- Tests for Behavior That Already Exists
+- Tests That Can't Go Red
+- Single-test commands
+- Rationalizations
+- Red Flags — Stop and Restart
+
 ## The Iron Law
 
 ```
@@ -31,6 +42,11 @@ still testing after.
 logic tests that follow must fail if the scaffold is wrong.
 
 ## The Cycle
+
+Derive expected behavior from the contract and the affected consumer. For a change
+that replaces existing behavior, compare the same input before and after, including
+the off state. A test that reproduces a regression documents it. Keep a separate
+acceptance assertion for the intended result and raise any conflict with the plan.
 
 **Before the first RED**, list each acceptance criterion and the test that will cover it:
 each option on its own, the combinations the ticket names ("can be used together"), and
@@ -82,8 +98,8 @@ isn't coverage. Watch for:
   returns at once); an assertion on an element a shared layout always renders; a step
   skipped for one case of a loop; `.first()` hiding a duplicate match
 
-To prove a test can go red on code that already exists, run the mutation spot-check
-in `references/diff-review.md` at the Phase 5 pre-push review.
+Use `references/diff-review.md` to prove tests can fail against existing code.
+Preserve the observed RED evidence and avoid identical repeat mutations.
 
 ## Single-test commands
 

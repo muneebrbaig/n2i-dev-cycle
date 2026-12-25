@@ -1,6 +1,38 @@
 # Implementation Plan Format
 
-Read in Phase 3, after the `SCOPE` standards. Produce the plan in this shape,
+Use in Phase 3. Apply the following scope rules before drafting.
+
+## Contents
+
+- Scope and standards
+- Plan structure
+- No Placeholders
+- Plan Self-Review
+- Approval and transition
+
+## Scope and standards
+
+**Load the standards for the active `SCOPE` first** (they stay in context through Phase 5):
+- backend in scope → read `references/backend-standards.md` + `references/security.md`
+- frontend in scope → read `references/frontend-standards.md`
+- plan includes a migration script → read `references/migrations.md`
+
+**Repo-owned standards override.** If `BACKEND_STANDARDS` / `FRONTEND_STANDARDS` /
+`MIGRATION_STANDARDS` is set in config, read that repo file as authoritative for the
+side and skip the matching skill reference (the reference only fills gaps the repo
+file leaves). The working directory's own `CLAUDE.md` auto-loads and wins on any
+conflict regardless. Repos on a non-.NET/Angular stack point these at their own
+convention files (often `backend/CLAUDE.md`, `web/CLAUDE.md`) — see the README
+"Using with a different stack".
+
+If `REVIEW_READ` is set, read each listed file too, and pass the list to every review prompt.
+If `REVIEW_CHECKLIST` is set, read it and put its rules in every review prompt (`{checklist}`).
+Load `references/codex.md` and `references/agy.md` for configured external reviews only.
+An active Codex session can use native agents. CODEX controls external CLI use only.
+
+## Plan structure
+
+Produce the plan in this shape,
 emitting only the subsections for the active `SCOPE`. The **Backend** / **Frontend**
 vocabulary below is the .NET + Angular default — on another stack it follows the
 `*_STANDARDS` file the repo points at (README "Using with a different stack").
@@ -72,13 +104,17 @@ easily, 300 is fine as one logical change, and past roughly 400 it should be spl
 the estimate is over 400, propose the split (stacked branches or commits, one logical
 change each) in the plan, and plan any refactor as its own change, apart from the feature.
 
-**Doubt review (architectural class; bounded class that touches a cross-repo contract, an
-export, or a persisted format).** Before presenting the plan, run one fresh-context review
-(`references/doubt.md`) and present the plan with its outcome. No yes is needed first. Skip
-it for spikes and for other bounded changes (a rename, one field, a one-line fix) that touch
-none of those. With `CODEX=plan+review`, Codex runs this review (`references/codex.md`, Plan
-Review), alongside `n2i-doubter` for the architectural class. With `AGY=plan+review`, one `agy`
-run reviews the plan after that (`references/agy.md`), and is skipped when `agy` is unavailable.
+## Approval and transition
 
-Then **wait for user approval before proceeding.** The user may refine, add, or
-remove items.
+Before plan review, load `references/review-budget.md` and initialize or resume the
+approved scope. Apply `references/doubt.md` once for high-risk or architectural work. Run all
+authorized plan readers in parallel. Verify corrected blockers once and carry
+consumer cases into tests. Present the result with approval requests still needed.
+Reuse explicit approval covering an unchanged bounded plan.
+
+Plan approval alone never closes a finding.
+
+**After approval, append `Phase 3: plan approved` to the ledger** (writing its first line
+now if Phase 1 hasn't). Check the ticket before any ledger write. Record the decision
+per `references/memory.md` when available. For an approved build, begin the Phase 4
+section of `references/build-loop.md` with `references/tdd.md`. Stop here for planning only.

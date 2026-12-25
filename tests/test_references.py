@@ -1,6 +1,7 @@
-import os
+import json
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,97 @@ DOCS = [ROOT / "SKILL.md", ROOT / "README.md", *REFS.glob("*.md")]
 
 def read(rel):
     return (ROOT / rel).read_text()
+
+
+class RetentionRules(unittest.TestCase):
+    def test_cleanup_and_promotion_require_separate_approval(self):
+        for path in ("references/improve.md", "SKILL.qwen.md"):
+            with self.subTest(path=path):
+                text = " ".join(read(path).lower().split())
+                for rule in ("older than 90 days", "more than 50", "never overwrite",
+                             "before deleting", "before promoting", "separate approval"):
+                    self.assertIn(rule, text)
+        for path in ("references/findings.md", "SKILL.qwen.md"):
+            text = " ".join(read(path).lower().split())
+            self.assertNotIn("delete whenever", text)
+            self.assertIn("f01", text)
+            self.assertIn("full review transcripts", text)
+
+    def test_skill_routes_maintenance_even_without_new_lessons(self):
+        self.assertIn("--retention-report", read("references/improve.md"))
+        self.assertIn("even when no lessons", " ".join(read("SKILL.md").split()))
+        self.assertIn(".n2i-dev-cycle/", read("references/finishing.md").split("## Step 5")[1])
+
+
+class BlockerRules(unittest.TestCase):
+    def test_every_review_must_look_for_production_critical_problems(self):
+        section = read("references/prepush-prompt.md").split("## Standing checks")[1]
+        self.assertIn("Production-critical:", section)
+        for path in ("agents/n2i-prepush-reviewer.md", "references/codex.md", "references/agy.md",
+                     "references/build-loop.md", "SKILL.qwen.md"):
+            with self.subTest(path=path):
+                self.assertIn("Production-critical:", read(path))
+
+    def test_the_due_and_closing_checks_run_where_they_block(self):
+        self.assertIn("Add `--due <point>`", read("references/finishing.md"))
+        self.assertIn("with `--closing <ticket>`", " ".join(read("references/improve.md").split()))
+        qwen = " ".join(read("SKILL.qwen.md").split())
+        self.assertIn("--due <point>", qwen)
+        self.assertIn("with `--closing <ticket>`", qwen)
+        for path in ("references/codex.md", "references/agy.md", "references/build-loop.md", "SKILL.md"):
+            with self.subTest(path=path):
+                self.assertIn("blocker rules", " ".join(read(path).split()))
+        rules = " ".join(read("references/findings.md").split())
+        for rule in ("caused by or part of the current change", "approval by ID", "`due development`"):
+            self.assertIn(rule, rules)
+
+
+class ReviewFreeze(unittest.TestCase):
+    def test_both_manifests_share_model_risk_and_freeze_instructions(self):
+        variants = [read(p) for p in ("SKILL.md", "SKILL.qwen.md")]
+        # Legacy Qwen reaches the same procedures through the execution index.
+        for start, end in (("**Risk routing.**", "Escalate changes to approved scope."),
+                           ("**Phase 5 exit gate.**", "Never repeat completed discovery.")):
+            sections = [t[t.index(start):t.index(end) + len(end)] for t in variants]
+            self.assertEqual(sections[0], sections[1].replace("references/execution.md", "references/findings.md"))
+        legacy_model = variants[1].split("**Model choice.**")[1].split("**Risk routing.**")[0].strip()
+        self.assertIn(legacy_model.replace("per `references/execution.md`", "by the table below"),
+                      read("references/models.md"))
+        for text in variants:
+            for marker in ("starting session model", "fresh session", "test-heavy",
+                           "current-change Required", "never hold handover", "one independent verification",
+                           "stop before another fix", "cycle.py ready", "direct regressions"):
+                self.assertIn(marker, text)
+        for path in ("references/finishing.md", "SKILL.qwen.md"):
+            text = " ".join(read(path).split())
+            self.assertIn("verified deltas", text)
+            self.assertIn("secret", text)
+
+    def test_pretool_and_stop_are_wired(self):
+        hooks = json.loads(read("hooks/settings.snippet.json"))["hooks"]
+        for name in ("Agent", "Task", "Bash"):
+            self.assertTrue(any(name in h["matcher"] and "review-gate.py" in str(h["hooks"])
+                                for h in hooks["PreToolUse"]))
+        self.assertIn("pre-push-secret-scan.py", str(hooks["PreToolUse"]))
+        for gate in ("review-gate.py", "verify-gate.py"):
+            self.assertIn(gate, str(hooks["Stop"]))
+
+    def test_duplicate_rule_scan_distinguishes_regressions_from_cleanup(self):
+        rules = read("references/diff-review.md").split("## Duplicated Rules")[1].split("\n## ")[0]
+        text = " ".join(rules.split())
+        self.assertIn("at least Required", text)
+        self.assertIn("review freeze", text)
+        self.assertIn("user selects", text)
+
+    def test_delta_boundary_in_prompt_and_agent(self):
+        for path in ("references/prepush-prompt.md", "agents/n2i-prepush-reviewer.md"):
+            text = " ".join(read(path).lower().split())
+            for rule in ("direct regressions", "no discovery", "original failure", "new evidence"):
+                self.assertIn(rule, text)
+        rules = " ".join(read("references/findings.md").lower().split())
+        for marker in ("freeze automatic fixes", "without another review",
+                       "remaining budget", "never infer acceptance", "never reset"):
+            self.assertIn(marker, rules + " " + read("SKILL.md").lower())
 
 
 class ReferenceFiles(unittest.TestCase):
@@ -88,126 +180,52 @@ class Wiring(unittest.TestCase):
 
 
 class DoubtReview(unittest.TestCase):
-    def test_doubt_runs_by_default_for_architectural_and_risky_bounded(self):
-        planning = " ".join(read("references/planning.md").split())
-        self.assertIn("bounded class that touches a cross-repo contract", planning)
-        self.assertIn("No yes is needed first", planning)
-        self.assertNotIn("only if the user says yes", planning)
-        text = " ".join(read("references/doubt.md").split())
-        self.assertIn("bounded class when the change touches a contract between two repos", text)
-        self.assertIn("skip doubt", text)
-        self.assertNotIn("only if the user says yes", text)
+    def test_high_risk_contracts_are_reviewed_even_when_small(self):
+        text = " ".join(read("references/doubt.md").lower().split())
+        for marker in ("contract between two repos", "persisted format", "even at one line",
+                       "one discovery stage", "no automatic arbitration"):
+            self.assertIn(marker, text)
 
-    def test_doubt_red_flags_match_the_bounded_rule(self):
-        flags = " ".join(read("references/doubt.md").split("## Red Flags")[1].split())
-        self.assertIn("on a spike, or on a rename or one-field change that touches no", flags)
-        self.assertNotIn("Running it on bounded work because", flags)
+    def test_mutations_and_measurements_belong_to_author(self):
+        prompt = read("references/prepush-prompt.md")
+        reviewer = read("agents/n2i-prepush-reviewer.md")
+        for text in (prompt, reviewer):
+            self.assertIn("two settings", text)
+            for instruction in ("break the code", "run it under", "re-measure every number"):
+                self.assertNotIn(instruction, text)
+        checks = read("references/diff-review.md")
+        for marker in ("at least two settings", "Linux container", "Main agent only"):
+            self.assertIn(marker, checks)
 
-
-class ReviewLessons(unittest.TestCase):
-    def test_every_finding_gets_a_disposition(self):
-        pre_push = " ".join(read("references/build-loop.md").split("### Pre-push review")[1].split("\n## ")[0].split())
-        self.assertIn("of any severity", pre_push)
-        self.assertIn("decided: <reason>", pre_push)
-        self.assertIn("determinism", pre_push)
-        self.assertIn("decided: not a defect", pre_push)
-        agent = " ".join(read("agents/n2i-prepush-reviewer.md").split())
-        self.assertIn("determinism", agent)
-        self.assertIn("below `Required`", agent)
-        self.assertIn("decided: <reason>", agent)
-
-    def test_environment_dependent_output_is_run_under_two_settings(self):
-        for rel in ("references/diff-review.md", "agents/n2i-prepush-reviewer.md"):
-            with self.subTest(file=rel):
-                text = " ".join(read(rel).split())
-                self.assertIn("at least two settings", text)
-                self.assertIn("Linux container", text)
-
-    def test_prompt_template_is_linked_and_has_the_standing_checks(self):
+    def test_template_includes_review_inputs_and_risk_checks(self):
         template = read("references/prepush-prompt.md")
         for needle in ("{ticket}", "{spec}", "{base}", "{claims}", "{review_read}", "glossary",
-                       "Avoid lists", "Cancel or Retry", "instincts.md", "measured data"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, template)
-        self.assertIn("{scanner_hits}", template)
-        self.assertIn("Build the prompt from `references/prepush-prompt.md`", read("SKILL.md"))
-        self.assertIn("Build its prompt from `references/prepush-prompt.md`", read("references/build-loop.md"))
+                       "Avoid lists", "Cancel or Retry", "measurements", "{scanner_hits}",
+                       "{checklist}", "{round}", "{token}", "{role}", "{findings}"):
+            self.assertIn(needle, template)
+        for key in ("CODEX", "CODEX_FALLBACK", "REVIEW_ROUNDS_MAX", "REVIEW_CHECKLIST", "REVIEW_READ", "AGY"):
+            for path in ("SKILL.md", "SKILL.qwen.md", "README.md", "n2i-dev-cycle.config.example"):
+                self.assertIn(key, read(path))
 
-    def test_doubt_trigger_wins_over_the_skip_list(self):
-        text = " ".join(read("references/doubt.md").split())
-        self.assertIn("The trigger wins", text)
-        self.assertIn("that touches none of those", text)
-        self.assertNotIn("offer a doubt review", read("references/build-loop.md"))
-        self.assertNotIn("offer", read("evals/scenarios.md").split("**S13")[1].split("**S")[0])
-
-    def test_review_read_key_is_documented_and_used(self):
-        self.assertIn("REVIEW_READ", read("n2i-dev-cycle.config.example"))
-        self.assertIn("REVIEW_READ", read("README.md"))
-        skill = read("SKILL.md")
-        self.assertIn("REVIEW_READ=${REVIEW_READ:-unset}", skill)
-        self.assertIn("If `REVIEW_READ` is set, read each listed file too", skill)
-        self.assertIn("{review_read}", read("references/prepush-prompt.md"))
-
-    def test_review_checklist_key_and_delta_rounds_are_documented(self):
-        self.assertIn("REVIEW_CHECKLIST", read("n2i-dev-cycle.config.example"))
-        self.assertIn("REVIEW_CHECKLIST", read("README.md"))
-        skill = read("SKILL.md")
-        self.assertIn("REVIEW_CHECKLIST=${REVIEW_CHECKLIST:-unset}", skill)
-        self.assertIn("If `REVIEW_CHECKLIST` is set, read it", skill)
-        template = read("references/prepush-prompt.md")
-        for needle in ("{checklist}", "{round}", "word for word", "re-measure every number"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, template)
-        for rel in ("SKILL.md", "references/execution.md"):
-            with self.subTest(rel=rel):
-                self.assertIn("Phase 5: review round <k> (<codex|opus>, <full|delta: files>", read(rel))
-        self.assertIn("**Re-review the fixes.**", read("references/build-loop.md"))
-        self.assertIn("`docs-only`", " ".join(skill.split()))
-
-    def test_codex_review_is_configurable_and_ends_with_opus_on_the_full_diff(self):
-        for key in ("CODEX=", "CODEX_FALLBACK=", "REVIEW_ROUNDS_MAX="):
-            with self.subTest(key=key):
-                self.assertIn(key, read("n2i-dev-cycle.config.example"))
-                self.assertIn(key.rstrip("="), read("README.md"))
-        skill = read("SKILL.md")
-        self.assertIn("CODEX=${CODEX:-off}", skill)
-        self.assertIn("read `references/codex.md`", skill)
-        codex = " ".join(read("references/codex.md").split())
-        for needle in ("codex login status", "CODEX_FALLBACK", "`wait` (the default)", "REVIEW_ROUNDS_MAX",
-                       "One `n2i-prepush-reviewer` on the full diff", "-s read-only", "never a path inside the repo",
-                       "Spec and standards:", "Lens:", "third-party model"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, codex)
-        self.assertIn("Codex runs this review (`references/codex.md`", " ".join(read("references/planning.md").split()))
-
-    def test_codex_reference_covers_the_independent_read_before_the_human_commit(self):
-        codex = " ".join(read("references/codex.md").split())
-        for needle in ("## Independent Read", "not a Phase 5 round", "never the ledger",
-                       "Phase 5: independent read (codex", "architectural class",
-                       "git clone --local", "withhold", "referee", "not routine"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, codex)
+    def test_external_codex_is_separate_from_native_session(self):
+        text = " ".join(read("references/codex.md").split())
+        for rule in ("codex login status", "CODEX_FALLBACK", "-s read-only", "third-party model",
+                     "No routine final gate", "Never reset the count", "native"):
+            self.assertIn(rule, text)
 
     def test_pre_existing_claims_need_a_base_branch_run(self):
         text = read("references/verification.md")
         self.assertIn("a run on the base branch", text)
 
-    def test_prepush_review_model_follows_risk(self):
-        pre_push = read("references/build-loop.md").split("### Pre-push review")[1].split("\n## ")[0]
-        self.assertIn("`model: sonnet` instead for a bounded diff", pre_push)
-
     def test_doubter_never_receives_the_claim(self):
-        text = read("references/doubt.md")
-        self.assertIn("artifact and the contract only", text)
-        self.assertIn("never", read("references/execution.md").split("Doubt review")[1].split("\n")[0])
+        self.assertIn("artifact and the contract only", read("references/doubt.md"))
+        self.assertIn("Never include the author's reasoning", read("references/doubt.md"))
 
     def test_doubter_agent_has_no_approval_answer_and_needs_a_contract(self):
         text = read("agents/n2i-doubter.md")
         self.assertIn('Never answer "looks good"', text)
         self.assertIn("contract is missing, stop", text)
 
-    def test_doubt_stops_after_three_cycles(self):
-        self.assertIn("three cycles", read("references/doubt.md"))
 
 
 class ReviewGuardrails(unittest.TestCase):
@@ -217,22 +235,11 @@ class ReviewGuardrails(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertIn(f"`{label}`", text)
 
-    def test_build_loop_acts_on_severity_and_size(self):
-        pre_push = read("references/build-loop.md").split("### Pre-push review")[1].split("\n## ")[0]
-        self.assertIn("`Critical` and `Required` before Phase 6", pre_push)
-        self.assertIn("400 changed lines", pre_push)
-
-    def test_unit_runner_fallback_is_one_path(self):
-        text = read("references/build-loop.md")
-        final_run = " ".join(text.split("**Final run via")[1].split("**Keep the runner")[0].split())
-        self.assertIn("dispatch `general-purpose` with `model: haiku`", final_run)
-        self.assertNotIn("run the commands yourself", final_run)
-
-    def test_fixes_rerun_validation_and_diff_checks_not_the_review(self):
-        pre_push = read("references/build-loop.md").split("### Pre-push review")[1].split("\n## ")[0]
-        pre_push = " ".join(pre_push.split())
-        self.assertIn("re-run the `diff-review.md` checks on the fixes", pre_push)
-        self.assertIn("re-dispatch the reviewer only when", pre_push)
+    def test_fixes_require_validation_diff_checks_and_independent_verification(self):
+        loop = " ".join(read("references/build-loop.md").split())
+        for rule in ("re-run the `diff-review.md` checks on the fixes", "independent verification",
+                     "A skip never verifies a fix", "affected consumers"):
+            self.assertIn(rule, loop)
 
     def test_plan_estimates_size_and_rollback(self):
         text = read("references/planning.md")
@@ -269,36 +276,11 @@ class TestsThatCanGoRed(unittest.TestCase):
         self.assertIn("client-side route change", text)
         self.assertIn("`.first()`", text)
 
-    def test_test_heavy_diffs_always_get_the_review(self):
-        pre_push = read("references/build-loop.md").split("### Pre-push review")[1].split("\n## ")[0]
-        self.assertIn("mostly tests", pre_push)
-        self.assertIn("mostly tests", read("SKILL.qwen.md").split("### Pre-push review")[1])
-
-    def test_review_runs_in_the_fresh_context_opus_agent(self):
-        pre_push = read("references/build-loop.md").split("### Pre-push review")[1].split("\n## ")[0]
-        self.assertIn('"Run n2i-prepush-reviewer on this diff before pushing?"', pre_push)
-        self.assertIn("never invoke a review skill in your own context", pre_push)
-        self.assertNotIn("fallback when the agent isn't installed", pre_push)
-        self.assertNotIn("If accepted and available", pre_push)
-        self.assertNotIn("engineering:code-review", read("references/diff-review.md"))
-        for rel in ("references/execution.md", "agents/n2i-prepush-reviewer.md", "README.md"):
-            with self.subTest(ref=rel):
-                self.assertNotIn("when `engineering:code-review` is unavailable", read(rel))
-                self.assertNotIn("when engineering:code-review is not available", read(rel))
-
-    def test_reviewer_agent_chains_review_skills_then_its_checklist(self):
-        text = " ".join(read("agents/n2i-prepush-reviewer.md").split("---", 2)[2].split())
-        first, second = text.index("`engineering:code-review`"), text.index("`code-review`")
-        self.assertLess(first, second)
-        self.assertIn("Never pass `--fix`, `--comment` or `ultra`", text)
-        self.assertIn("`code-review high --max-findings default`", text)
-        self.assertIn("Don't stop to ask what to review", text)
-        self.assertIn("whichever skill ran", text)
-        self.assertIn("which review skill ran", text)
-
-    def test_a_fix_for_a_test_that_cannot_go_red_is_proven(self):
-        pre_push = read("references/build-loop.md").split("### Pre-push review")[1].split("\n## ")[0]
-        self.assertIn("go red on the failure", pre_push)
+    def test_no_nested_discovery_and_test_repair_requires_proof(self):
+        text = read("agents/n2i-prepush-reviewer.md")
+        self.assertIn("Never dispatch another review", text)
+        self.assertNotIn("engineering:code-review", text)
+        self.assertIn("same controlled break", read("references/build-loop.md"))
 
     def test_e2e_assertions_are_chosen_from_each_page_source(self):
         text = read("references/frontend-standards.md")
@@ -331,7 +313,7 @@ class SpecConformance(unittest.TestCase):
                 self.assertIn(needle, text)
         pre_push = read("references/build-loop.md").split("### Pre-push review")[1].split("\n## ")[0]
         self.assertIn("sibling", pre_push)
-        self.assertIn("spec", pre_push)
+        self.assertIn("{spec}", read("references/prepush-prompt.md"))
 
     def test_tests_map_to_acceptance_criteria_and_boundaries(self):
         cycle = read("references/tdd.md").split("## The Cycle")[1].split("\n## ")[0]
@@ -348,7 +330,7 @@ class SpecConformance(unittest.TestCase):
 class ReadmeCoverage(unittest.TestCase):
     def test_readme_describes_the_new_behaviour(self):
         text = read("README.md")
-        for needle in ("diff-review.md", "doubt.md", "silenced checks", "Mutation spot-check",
+        for needle in ("diff-review.md", "doubt.md", "Silenced checks", "Mutation spot-check",
                        "n2i-diff-scanner", "n2i-doubter", "`Critical`", "400 changed lines",
                        "noticed", "rollback", "mostly tests"):
             with self.subTest(needle=needle):
@@ -370,65 +352,62 @@ class Evals(unittest.TestCase):
 
 
 class AgySecondOpinion(unittest.TestCase):
-    def config_line(self, config=None, env=None):
-        cmd = re.search(r"^- Config: !`(.+)`$", read("SKILL.md"), re.M).group(1)
+    def test_review_keys_come_only_from_local_data(self):
+        import os
         with tempfile.TemporaryDirectory() as tmp:
-            if config is not None:
-                (Path(tmp) / ".n2i-dev-cycle").mkdir()
-                (Path(tmp) / ".n2i-dev-cycle" / "config").write_text(config)
-            return subprocess.run(["sh", "-c", cmd], cwd=tmp, capture_output=True, text=True, check=True,
-                                  env={**os.environ, **(env or {})}).stdout
+            config = Path(tmp) / ".n2i-dev-cycle/config"
+            config.parent.mkdir()
+            config.write_text("REVIEW_READ=one two\nBACKEND_VALIDATE_CMD=echo test && echo more\n")
+            command = [sys.executable, str(ROOT / "hooks/cycle.py"), "config"]
+            def settings():
+                return json.loads(subprocess.check_output(command, cwd=tmp,
+                                  env=dict(os.environ, AGY="review", CODEX="review", REVIEW_ROUNDS_MAX="8")))
+            self.assertEqual(settings(), {"REVIEW_READ": "one two",
+                                          "BACKEND_VALIDATE_CMD": "echo test && echo more"})
+            config.write_text('CODEX="plan+review"\nAGY=review\n')
+            self.assertEqual(settings(), {"CODEX": "plan+review", "AGY": "review"})
 
-    def test_review_keys_come_from_the_repo_config_not_the_shell(self):
-        shell = {"CODEX": "review", "CODEX_FALLBACK": "opus", "REVIEW_ROUNDS_MAX": "9",
-                 "AGY": "review", "AGY_MODEL": "gemini-4-hydrogen-high"}
-        line = self.config_line("BRANCH_PREFIX=feat\n", env=shell)
-        for want in ("CODEX=off;", "CODEX_FALLBACK=wait;", "REVIEW_ROUNDS_MAX=3;", "AGY=off;",
-                     "AGY_MODEL=gemini-4-hydrogen-medium"):
-            with self.subTest(want=want):
-                self.assertIn(want, line)
-        self.assertIn("CODEX=review;", self.config_line("CODEX=review\n", env={"CODEX": "off"}))
+    def test_optional_opinion_never_replaces_review(self):
+        text = " ".join(read("references/agy.md").split())
+        for rule in ("AGY=skipped", "AGY=tree-changed", "one parallel opinion",
+                     "cannot substitute", "never verifies", "may use them to train",
+                     "Cycle-Review:", "Give it never the ledger"):
+            self.assertIn(rule, text)
 
-    def test_agy_is_off_unless_the_repo_config_sets_it(self):
-        self.assertIn("AGY=off;", self.config_line("BRANCH_PREFIX=feat\n"))
-        self.assertIn("AGY_MODEL=gemini-4-hydrogen-medium", self.config_line("BRANCH_PREFIX=feat\n"))
-        line = self.config_line("AGY=review\nAGY_MODEL=gemini-4-hydrogen-low\n")
-        self.assertIn("AGY=review;", line)
-        self.assertIn("AGY_MODEL=gemini-4-hydrogen-low", line)
-        self.assertNotIn("AGY", self.config_line())
 
-    def test_agy_keys_are_documented(self):
-        for key in ("AGY=", "AGY_MODEL="):
-            with self.subTest(key=key):
-                self.assertIn(key, read("n2i-dev-cycle.config.example"))
-                self.assertIn(f"`{key.rstrip('=')}`", read("README.md"))
-        self.assertIn("read `references/agy.md`", read("SKILL.md"))
+class MaintenanceAndWorkarounds(unittest.TestCase):
+    def test_maintenance_files_separate_personal_instructions(self):
+        self.assertIn("/CLAUDE.local.md", read(".gitignore").splitlines())
+        self.assertIn("CLAUDE.local.md", read("CLAUDE.md"))
+        self.assertIn("[CLAUDE.md](CLAUDE.md)", read("AGENTS.md"))
+        for path in ("AGENTS.md", "CLAUDE.md"):
+            self.assertNotRegex(read(path), r"/Users/|## After a release|\.git/info/exclude|local to this checkout")
 
-    def test_agy_is_skipped_not_blocking_when_missing_or_failing(self):
-        agy = " ".join(read("references/agy.md").split())
-        for needle in ("AGY=skipped (agy not installed)", "agy skipped (<reason>)", "carry on",
-                       "Never stop to ask", "AGY_ERROR", "No capacity available",
-                       "agy skipped (review skipped)", "capacity retry inside one run doesn't count"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, agy)
+    def test_model_denial_and_overload_take_different_paths(self):
+        models = read("references/models.md").lower()
+        for phrase in ("account", "overload", "same model", "haiku → sonnet → opus", "opus → sonnet"):
+            self.assertIn(phrase, models)
 
-    def test_agy_runs_through_the_script_once_and_adds_to_the_review(self):
-        agy = " ".join(read("references/agy.md").split())
-        for needle in ("scripts/agy-review.sh", "timeout` set to 600000", "/abs/scratchpad/agy-<n>/",
-                       "never inside the repo", "committed, uncommitted and untracked",
-                       "read-only override", "AGY=tree-changed", "replaces none of them",
-                       "never per fix round", "may use them to train", "Give it never the ledger",
-                       "before the final `n2i-prepush-reviewer` gate", "<n> trade-off"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, agy)
-        skill = " ".join(read("SKILL.md").split())
-        self.assertIn("never stands in for it", skill)
-        self.assertIn("Phase 5: agy skipped (<reason>)", skill)
-        self.assertIn("scripts/agy-review.sh", read("references/build-loop.md"))
+    def test_database_safety_in_author_and_runner(self):
+        for path in ("references/build-loop.md", "agents/n2i-e2e-runner.md"):
+            self.assertRegex(read(path).lower(), r"development.{0,65}throwaway")
+            self.assertRegex(read(path).lower(), r"production.{0,40}unknown")
 
-    def test_independent_read_fixes_critical_too_and_is_linked_from_phase_5(self):
-        self.assertIn("Fix Critical and Required items", " ".join(read("references/codex.md").split()))
-        self.assertIn("Independent Read", read("references/build-loop.md"))
+    def test_actual_diff_size_before_freeze(self):
+        build = read("references/build-loop.md").lower()
+        self.assertRegex(build, r"actual.{0,50}diff")
+        self.assertRegex(build, r"400.{0,70}split")
+        self.assertIn("untracked", build)
+
+    def test_prompt_contains_prior_human_must_fixes(self):
+        checks = read("references/prepush-prompt.md").split("## Standing checks")[1]
+        self.assertIn("instincts.md", checks)
+        self.assertRegex(checks.lower(), r"human.{0,60}must-fix")
+
+    def test_author_remeasures_all_changed_claims(self):
+        for path in ("references/build-loop.md", "references/prepush-prompt.md"):
+            self.assertIn("every number in every changed claim", read(path).lower())
+
 
 if __name__ == "__main__":
     unittest.main()

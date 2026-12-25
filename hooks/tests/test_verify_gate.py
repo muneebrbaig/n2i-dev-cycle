@@ -14,7 +14,7 @@ def user(text):
 
 
 def tool_result():
-    return {"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "run", "content": "ok"}]}}
 
 
 def assistant_text(text):
@@ -24,7 +24,7 @@ def assistant_text(text):
 def bash(command):
     return {
         "type": "assistant",
-        "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": command}}]},
+        "message": {"content": [{"type": "tool_use", "name": "Bash", "id": "run", "input": {"command": command}}]},
     }
 
 
@@ -77,6 +77,12 @@ class VerifyGateTest(unittest.TestCase):
         ])
         self.assertBlocked(out)
 
+    def test_failure_or_later_edit_invalidates_command(self):
+        for event in ({"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True}]}},
+                      agent("n2i-unit-runner")):
+            self.assertBlocked(self.run_hook([user("/n2i-dev-cycle"), bash("npm test"),
+                                              event, assistant_text("All tests pass.")]))
+
     def test_non_build_command_is_not_evidence(self):
         out = self.run_hook([
             user("/n2i-dev-cycle 42"),
@@ -86,14 +92,14 @@ class VerifyGateTest(unittest.TestCase):
         ])
         self.assertBlocked(out)
 
-    def test_unit_runner_dispatch_counts_as_evidence(self):
+    def test_unit_runner_dispatch_alone_is_not_evidence(self):
         out = self.run_hook([
             user("/n2i-dev-cycle 42"),
             agent("n2i-unit-runner"),
             tool_result(),
             assistant_text("All tests pass."),
         ])
-        self.assertIsNone(out)
+        self.assertBlocked(out)
 
     def test_other_agent_dispatch_is_not_evidence(self):
         out = self.run_hook([

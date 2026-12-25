@@ -7,8 +7,8 @@ can actually go red, whether the diff leaves dead code behind, and whether one r
 now lives in several places.
 
 Delegation: the silenced-check scan and the dead-code candidate list are mechanical
-and verbose-in, so hand them to `n2i-diff-scanner` (`haiku`, read-only; falls back
-to `general-purpose` with `model: haiku`, per `execution.md`). It returns hits with
+and verbose-in, so use `n2i-diff-scanner` or an equivalent independent read-only role
+where available. It returns hits with
 `file:line`; you judge them. The duplicated-rule list goes to the scanner too. The mutation spot-check and the dead-code decisions stay
 in the main agent, since the first edits the tree and the second needs judgment about
 hidden callers.
@@ -42,7 +42,8 @@ suppressions that the diff did not touch are out of scope.
 
 ## Mutation Spot-Check
 
-A new test passing proves little. Prove it can fail on the code that exists now:
+Reuse matching recorded mutation evidence for unchanged logic and tests.
+For changed logic or missing evidence, prove the assertion can fail:
 
 1. Pick one branch, condition, or comparison the change added in business logic.
 2. Invert it in the working tree (`>` to `<=`, drop a guard, swap a return).
@@ -81,8 +82,10 @@ meaning. Look for:
 - a value whose meaning the diff changes (`None` now means "frozen", a default flipped):
   grep every reader of it, including the ones the diff didn't touch.
 
-Each copy the diff added, or each reader left on the old meaning, is a finding: route them
-through one helper, and fix every reader in the same change.
+Record each new duplicate or stale reader under the review freeze in `references/findings.md`.
+A confirmed behavioral regression is at least Required. Check every affected reader
+when fixing it. Note optional consolidation without changing scope. Refactor only
+when the user selects it and the approved behavior is preserved.
 
 ## Red Flags — Stop
 

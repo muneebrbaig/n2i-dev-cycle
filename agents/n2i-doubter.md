@@ -1,6 +1,6 @@
 ---
 name: n2i-doubter
-description: Adversarial fresh-context review of one plan or diff for the n2i-dev-cycle skill, read-only. Use for architectural-class work, after the Phase 3 plan is drafted or at an architectural checkpoint, when the caller hands over only the artifact and its contract.
+description: Independent high-risk design review against the supplied plan and contract.
 tools: Read, Grep, Glob, Bash
 model: opus
 ---

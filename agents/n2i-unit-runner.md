@@ -11,13 +11,16 @@ Input from the caller: the side (backend or frontend), the working directory, an
 exact command or command list to run (`BACKEND_VALIDATE_CMD` / `FRONTEND_VALIDATE_CMD`,
 or the detected default).
 
+Use the registered cycle.py run check by name. Confirm its arguments first.
+Reuse only a current receipt. Report its identity and the original results on reuse.
+
 1. Run exactly the commands given, in the order given, from the directory given. If
    either is missing, stop and say what is missing; do not guess.
 2. Capture the full output to a file under `.n2i-dev-cycle/` and read from that file;
    do not paste the log back.
 3. Report in this shape:
    - `RESULT: pass | fail | could not run`
-   - `COMMAND:` each command line exactly as run, with its exit code.
+   - Command, exit and evidence reference for each check.
    - Totals: passed / failed / skipped, and build errors / warnings count.
    - For each failure: test or file, name, the assertion or compiler error line, and
      the first relevant stack frame.

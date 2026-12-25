@@ -5,6 +5,18 @@ Read in Phase 7 (feedback) and Phase 8 (CI failures).
 These are internal steps of the debugging technique — not the skill's numbered
 phases. It is loaded from the skill's Feedback and Ship phases.
 
+## Contents
+
+- The Iron Law
+- Step 1 — Root Cause
+- Step 2 — Pattern
+- Step 3 — Hypothesis
+- Step 4 — Fix
+- Step 5 — Sweep and Propagate
+- Parallel Dispatch
+- Phase 7 orchestration (Feedback Loop)
+- Common Mistakes to Avoid
+
 ## The Iron Law
 
 ```
@@ -44,11 +56,13 @@ stack fixes. Don't know → say so, research more.
 
 1. Failing test that reproduces the bug first (see `tdd.md`).
 2. One fix, addressing the root cause. No bundled refactoring.
-3. Re-validate through the skill's Validate phase (verification gate). Test
-   passes, nothing else broke.
-4. **Three fixes that don't hold → STOP.** Each fix revealing a new problem
-   elsewhere, or needing "massive refactoring", means the design is wrong, not
-   the hypothesis. Question the architecture with the user before fix #4.
+3. Re-run the focused test. Validate the consolidated batch once.
+4. Stop at the first cascade or after three unsuccessful hypotheses, whichever comes first.
+   If a repair changes another default, expands behavior, requires a compensating patch,
+   reopens a verified ID or causes a new blocker, use `cycle.py stop` immediately.
+   Compare a smaller correction, simplification and rollback of only your own change.
+   Keep the failing regression test and preserve unrelated work. Explain the impact
+   and wait for a specific decision. No automatic fix after a failed verification.
 
 ## Step 5 — Sweep and Propagate
 
@@ -67,47 +81,49 @@ When there are **2+ genuinely independent failures** — different subsystems,
 unrelated test files, separate CI jobs with different root causes — dispatch one
 `Agent` per failure domain in a single message so they run concurrently.
 
-Use the `n2i-ci-triage` agent (root cause + proposed fix, no edits; fall back per
-`execution.md` if not installed) — the main agent applies the fixes, so parallel
-agents never edit the same files. Each agent gets: one failure domain, the error text + failing names, "find the
-root cause, don't just increase timeouts / loosen asserts", "stay inside this
-domain", "return root cause + proposed fix".
+Use `n2i-ci-triage` or a native equivalent for independent log investigation.
+Give each reader one domain, the errors and failing names. Ask for the root cause
+and a proposed fix. Preserve timeouts and assertions.
 
 Parallel agents share one working tree, so they read CI logs and code only; tell
-each agent not to build or run tests locally. Reproduce in the main agent, or
-dispatch a single agent and say it may reproduce.
+each agent not to build or run tests locally. Reproduce in the main agent.
 
 Do **not** parallel-dispatch when failures might share a cause (fixing one could
 fix the rest — investigate together first) or when you don't yet know what's
 broken.
 
 On return: read each root cause, check the proposed fixes don't overlap, apply
-each one test-first, then run the **full** suite and spot-check.
+each one test-first, then validate the batch once under Phase 5.
 
 ## Phase 7 orchestration (Feedback Loop)
 
-The skill's Feedback phase applies the steps above per finding:
+Read the matching ledger and `git log --oneline -10` before edits. Resume the first
+incomplete phase. Import feedback under the original IDs. After each fix append
+`Phase 7: <what was fixed> (RED → GREEN)`. Feedback never restarts discovery.
+
+Apply the review freeze in `references/findings.md` before dispatch. Run these steps only for
+blockers and fixes the user selected. For decisions alone, return to the Phase 5 gate.
 
 1. **Root cause first** (Step 1) — read the error, reproduce, check recent
    changes, instrument boundaries on a multi-layer path, trace the bad value back.
 2. **Failing repro test** (`tdd.md`), then **one fix** at the root cause — no
    bundled refactoring.
-3. **Re-validate** through the Phase 5 gate (`build-loop.md` → Validate).
+3. Run focused checks per root cause, then the shared Phase 5 gate once per batch.
 4. **Sweep and propagate** (Step 5) — same class of bug elsewhere, and how the fix
    reaches users of any copy or pinned version.
 5. **Report** what changed and what the sweep found; append a ledger line.
 
-**Three fixes that don't hold → STOP.** Question the design with the user, not fix #4.
+The cascade and independent verification stops take precedence over retry limits.
 
 **Independent findings** (different subsystems, unrelated) → Parallel Dispatch
-below. Not for findings that might share a cause.
+above. Not for findings that might share a cause.
 
 Starting a new session with `"fix: [details]"`:
 - Read `.n2i-dev-cycle/progress.md` and recent `git log` — they outrank memory.
 - Search memory for prior context on this feature/ticket.
 - Resume from the ledger's first incomplete phase.
 
-Repeat until the user is satisfied.
+Continue only for explicitly authorized new work within the same budget.
 
 ## Common Mistakes to Avoid
 

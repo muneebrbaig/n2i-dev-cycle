@@ -10,11 +10,20 @@
             "command": "python3 $HOME/.claude/skills/n2i-dev-cycle/hooks/pre-push-secret-scan.py"
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HOME/.claude/skills/n2i-dev-cycle/hooks/review-gate.py"
+          }
+        ]
       }
     ],
     "Stop": [
       {
-        "//": "Heuristic verification gate — opt-in. Remove this entry if the false-positive rate bothers you.",
+        "//": "Check green claims against successful validation records.",
         "hooks": [
           {
             "type": "command",
@@ -23,7 +32,7 @@
         ]
       },
       {
-        "//": "Phase 5 review gate: blocks a stop when ledger-repo files changed and no pre-push review or skip line followed.",
+        "//": "Check readiness at handover. Progress and blocked stops remain available.",
         "hooks": [
           {
             "type": "command",
