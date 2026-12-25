@@ -30,12 +30,26 @@ reachable path, expected vs actual result, location and impact. Required evidenc
 begins with `current:`, `later:` or `external:`. Use current for uncertain attribution.
 Keep Critical and current-change Required nonwaivable.
 
+For an approved split, register planned work with `scopes` in
+`references/review-budget.md`. A shared ID stays open for each assigned PR until
+that PR supplies independent evidence. A plan correction covers only the plan.
+An external share uses the same ID and a separate independent verdict. List its
+ticket, criterion and milestone at handover until `resolve-external` succeeds.
+Separate additional testing suggestions from failures of agreed requirements.
+An optional experiment that finds a real regression, correctness defect or
+missing mandatory safeguard still creates a blocker. Preserve every verdict
+from a mixed report. Only resolved shares receive credit.
+Keep a new code defect under its own ID, linked to the obligation. Never move a
+current defect, relabel it as future work or edit a historical deferral.
+
 - `noted | advisory | no decision requested` for unselected Optional, Nit and FYI.
 - `selected | user approved F02 turn 4 | exact authorized outcome` requires a verified fix.
   Repeated advisory reports preserve that selection.
 - The verification report writes `fixed` with proof, reviewer reservation and snapshot.
   An identical open entry keeps its frozen case. Changed evidence invalidates it.
-  Reopening a closed ID requires a fresh batch and verification.
+  Reopening a closed ID requires a fresh batch and verification. An omitted verdict
+  for the same opening can qualify for `reconcile` in `references/review-budget.md`.
+  Keep the original fixed line intact. The gate lists missing receipts together.
 - `rejected | <reason> | <counterevidence>` when the failure does not apply.
 - `accepted | user approved <decision reference> | <remaining impact>` for an explicit trade-off.
   For a Required finding see "What a blocker allows".
@@ -45,7 +59,7 @@ Keep Critical and current-change Required nonwaivable.
 A verification round may reference an existing ID. Keep unresolved cases open. Reopen
 a settled ID only with new evidence that invalidates its disposition, or when a deferral
 comes due. Append a fresh open entry with the reason. A duplicate report alone changes
-nothing. Correct malformed entries in place. Keep valid history.
+nothing. Never rewrite a fixed line or a review event to supply missing evidence.
 
 Critical means confirmed production-critical harm. Required covers unmet requirements,
 confirmed behavioral regressions and missing essential safeguards. Record confirmed
@@ -71,8 +85,8 @@ leaves the batch unverified. Never relabel the same changes as a fresh batch.
 - Validate each new claim against the contract or prior behavior. A severity label
   alone proves nothing. Record a reproducer or code path and impact, or counterevidence.
   A hypothetical improvement adds no requirement. Keep credible unresolved risks open.
-- If a fix is unverified, partial, regressed or still open, or a blocker remains after
-  triage, stop before another fix or review. Report the IDs, evidence, impact and
+- If a mandatory or selected fix is unverified, partial, regressed or still open,
+  or a blocker remains after triage, stop before another fix or review. Report the IDs, evidence, impact and
   remaining budget. Wait for an explicit decision on those IDs. Spare rounds grant no
   permission. Do not routinely propose another round.
 - On success, record the verdicts and continue to the next incomplete mandatory check.
@@ -93,7 +107,7 @@ of the current change: "no time" and "out of scope" are not reasons. Any other R
 has two more ways out:
 
 - It belongs to a later piece, or can't be done yet: defer it with its ticket, a due point and
-  the reason. The due point is a base branch or a piece, such as `due development` or `due FE1`.
+  the reason. The due point is a base branch or a piece, such as `due development` or `due Part7`.
 - It is real, but the user, shown the counterexample, decides never to fix it: accept it, with
   the remaining impact. That is their call, not something to suggest to get past the gate. Don't
   record it as `rejected`, which means the failure does not apply.
@@ -102,11 +116,17 @@ Both need approval by ID. Show the user one line per finding (failure, impact, w
 and count only an answer that covers those IDs. A yes to a total, or to the plan, approves none.
 
 ```text
-Finding F03 | deferred | ticket #20, due development: needs the real host | user approved F03 in turn 9
+Finding F03 | deferred | ticket #842, due development: needs the real host | user approved F03 in turn 9
 Finding F04 | accepted | user approved F04 in turn 9 | one sample at the cutoff reads 0
 ```
 
 ## Deferred findings and resume
+
+Use structured `deadlines` in `references/review-budget.md` for new scoped tickets.
+Existing `milestones` maps can name alternatives on Required deferrals, for example
+`{"F03":["preview","launch"]}`. Either point blocks independently. The gate
+compares whole normalized names and never infers alternatives from prose.
+A real deferral keeps the original point too. Settling it clears all its aliases.
 
 Every handover lists the deferred Required findings with their due points, and the archive file for
 one from an earlier ticket: `--check-findings`

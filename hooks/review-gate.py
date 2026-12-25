@@ -2,6 +2,7 @@
 """Reconcile findings and enforce managed reviewer dispatch and readiness.
 Legacy full-review checks are read-only. New tickets reserve through cycle.py.
 """
+import hashlib
 import json
 import os
 import re
@@ -11,10 +12,11 @@ import subprocess
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import scopes
 from project_context import config, config_path
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "references", "prepush-prompt.md")
-WAITS = re.compile(r"ticket (\S+), due ([^:]*[^:\s])\s*: (\S.*)")
+WAITS = scopes.WAITS
 PROMPT_FILE = re.compile(r"""<\s*["']?([^"'\s]+)""")
 
 
@@ -98,26 +100,29 @@ def missing_from_prompt(prompt, roots):
     return missing
 
 
+def scope_state(path, lines):
+    return scopes.Scopes(lines, lambda name: report_file(path, name), report_rows)
+
+
 def deferred_required(path):
     """(ID, ticket, due point, reason) of each Required finding whose last ledger line defers it."""
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
         return []
-    blockers, waits = set(), {}
-    for line in lines:
-        fields = [part.strip() for part in line.split("|")]
-        match = re.fullmatch(r"Finding (F[0-9]+)", fields[0])
-        if not match or len(fields) != 4:
-            continue
-        key = match.group(1)
-        waits.pop(key, None)
-        if fields[1] == "open" and fields[2] in ("Critical", "Required"):
-            blockers.add(key)
-        wait = WAITS.fullmatch(fields[2])
-        if fields[1] == "deferred" and key in blockers and wait:
-            waits[key] = (key, *wait.groups())
-    return sorted(waits.values())
+    waits = scopes.required_waits(lines)
+    state = scope_state(path, lines)
+    for key in state.invalid:
+        if key not in state.modified:
+            waits.pop(key, None)
+    found = list(waits.values())
+    for key, aliases in state.milestones.items():
+        if key in waits:
+            _, ticket, _, why = waits[key]
+            found.extend((key, ticket, alias, why) for alias in aliases)
+    found.extend((key, share["ticket"], share["due"], share["criterion"])
+                 for key, share in state.external.items())
+    return sorted(found)
 
 
 def archives(path):
@@ -127,18 +132,17 @@ def archives(path):
 def waiting_findings(path):
     """Deferred Required findings of this ledger and of the archived ones beside it."""
     found = deferred_required(path)
-    for old in archives(path):
+    for old in archives(path) if Path(path).parent.name != "archive" else []:
         found += [(f"{key} in archive/{old.name}", *rest) for key, *rest in deferred_required(old)]
     return found
 
 
 def same_point(a, b):
-    a, b = (re.sub(r"[^a-z0-9]", "", re.sub(r"^\s*due\s+", "", text.casefold())) for text in (a, b))
-    return a == b
+    return scopes.point(a) == scopes.point(b)
 
 
 def same_ticket(a, b):
-    """Compare by number, so #20, org/repo#20 and an issue URL match. A clash between repos blocks."""
+    """Compare ticket numbers across short references and issue URLs. A clash between repos blocks."""
     a, b = (re.sub(r".*?([0-9]+)/?$", r"\1", text.strip()) for text in (a, b))
     return a == b
 
@@ -175,12 +179,124 @@ def record_origins(origins, event):
                 origins[key] = event["stage"]
 
 
-def check_findings(path, *, archive=False, review=None):
+VERDICTS = ("resolved", "partial", "open", "regressed", "unverified")
+
+
+def report_file(path, name):
+    state = Path(path).parent
+    if state.name == "archive":
+        state = state.parent
+    file = state / name
+    if (re.search(r"[|\r\n]", name) or Path(name).is_absolute() or ".." in Path(name).parts or file.is_symlink()
+            or not file.resolve().is_relative_to(state.resolve()) or not file.is_file()):
+        raise ValueError("Missing or unsafe report file: " + name)
+    data = file.read_bytes()
+    return data.decode(), hashlib.sha256(data).hexdigest()
+
+
+def report_rows(text):
+    """Accept explicit ID, verdict and evidence columns or an ID-led verdict line."""
+    rows = {}
+    for line in text.splitlines():
+        clean = re.sub(r"\*\*(\w+)\*\*", r"\1", line.strip())
+        match = (re.fullmatch(r"\|\s*(F\d+)\s*\|\s*(\w+)\s*\|\s*([^|]*\S)\s*\|", clean)
+                 or re.fullmatch(r"(F\d+):\s*(\w+)\s+[-–—]\s+(\S.*)", clean))
+        if match:
+            key, verdict, proof = match.groups()
+            if key in rows or verdict.lower() not in VERDICTS:
+                raise ValueError(f"{key} has duplicate or unknown verdicts")
+            if verdict.lower() == "resolved" and re.search(
+                    r"\b(?:partial|unverified|regressed|unresolved|still open|not resolved)\b", proof, re.I):
+                raise ValueError(f"{key} has conflicting evidence")
+            rows[key] = verdict.lower()
+        elif re.match(r"\|\s*F\d+\s*\||F\d+:", clean):
+            raise ValueError("Ambiguous verdict for " + re.search(r"F\d+", clean)[0])
+    return rows
+
+
+def later_evidence(path, report, key):
+    if key in report["ids"] or key in report.get("verdicts", {}) or key in report.get("observations", {}):
+        return True
+    body = report["evidence"]
+    if "sha256" in report or body.endswith((".md", ".txt")):
+        body, _ = report_file(path, body)
+    return re.search(rf"\b{key}\b", body)
+
+
+def reconciliation(path, lines, sources):
+    """Derive receipts solely from existing registrations and their original files."""
+    if not isinstance(sources, dict) or not sources:
+        raise ValueError("Supply finding IDs mapped to verification tokens")
+    events = [(i, json.loads(line.partition("|")[2])) for i, line in enumerate(lines, 1)
+              if line.startswith("Cycle | ")]
+    records, additions = {}, []
+    for key, token in sorted(sources.items()):
+        if not re.fullmatch(r"F\d+", key) or not re.fullmatch(r"[a-f0-9]{32}", token):
+            raise ValueError("Invalid finding ID or reviewer token")
+        trail = [(i, e) for i, e in events if e.get("token") == token]
+        if [e["action"] for _, e in trail] not in (["reserve", "use", "report"],
+                                                  ["reserve", "use", "retry", "use", "report"]):
+            raise ValueError(f"{key} needs one consumed verification reservation")
+        reserved, slot = trail[0]
+        reported, report = trail[-1]
+        batch = slot["batch"]
+        batches = [(i, e) for i, e in events if e["action"] == "batch" and e["batch"] == batch]
+        if not batch or len(batches) != 1 or batches[0][0] >= reserved:
+            raise ValueError(f"{key} needs one prior frozen batch")
+        frozen, original = batches[0]
+        if (slot["role"] != "verify" or slot["stage"] not in ("plan", "code") or original["stage"] != slot["stage"]
+                or not re.fullmatch(r"[a-f0-9]{64}", slot["snapshot"])
+                or (slot["stage"] == "code" and slot["snapshot"] == original["snapshot"])
+                or (slot["stage"] == "plan" and not re.fullmatch(r"[a-f0-9]{64}", slot.get("plan_digest", "")))
+                or any(report.get(k) != v for k, v in slot.items() if k != "action")
+                or not original["cases"] or set(original["cases"]) != set(report["verdicts"])
+                or set(report["proof"]) != set(report["verdicts"]) or key in report["verdicts"]
+                or key in report["ids"] or report.get("inventory_checked")
+                or any(key in e.get("records", {}) for _, e in events if e["action"] == "reconcile")):
+            raise ValueError(f"{key} needs an omitted verdict from the original frozen verification")
+        name = report["evidence"]
+        text, sha = report_file(path, name)
+        rows = report_rows(text)
+        if (report.get("sha256", sha) != sha or rows.get(key) != "resolved"
+                or any(rows.get(k) != v for k, v in report["verdicts"].items())
+                or len(re.findall(rf"\b{key}\b", text)) != 1
+                or sum(e.get("evidence") == name for _, e in events if e["action"] == "report") != 1):
+            raise ValueError(f"{key} needs one unambiguous RESOLVED row in {name}")
+        history = [(i, line) for i, line in enumerate(lines, 1)
+                   if re.match(rf"^\s*Finding {key}\s*\|", line)]
+        fixed = f"Finding {key} | fixed | {name} row {key} | verified by {token} @ {slot['snapshot']}"
+        existing = history and history[-1][1] == fixed
+        if existing:
+            number, _ = history.pop()
+            if number <= reported:
+                raise ValueError(f"{key} fixed before its report")
+        else:
+            number = len(lines) + 2 + len(additions)
+            additions.append(fixed)
+        if history and history[-1][1].split("|")[1].strip() == "selected":
+            if history.pop()[0] >= frozen:
+                raise ValueError(f"{key} selected after freeze")
+        if (not history or history[-1][0] >= frozen
+                or history[-1][1].split("|")[1].strip() != "open"):
+            raise ValueError(f"{key} needs the same opening and exact report reference")
+        for i, later in events:
+            if i <= reported or later["action"] != "report":
+                continue
+            if later_evidence(path, later, key):
+                raise ValueError(f"{key} has later review evidence on line {i}")
+        records[key] = dict(opening=history[-1][0], fixed=number, report=reported, batch=batch,
+                            token=token, snapshot=slot["snapshot"], evidence=name, sha256=sha)
+    digest = hashlib.sha256(json.dumps([lines, records], sort_keys=True).encode()).hexdigest()
+    return dict(records=records, digest=digest), additions
+
+
+def check_findings(path, *, archive=False, review=None, lines=None, due=(), closing=(), preview=False, focus=None):
     """Reconcile all review rounds in one ticket's append-only progress ledger."""
     try:
-        with open(path, encoding="utf-8") as ledger:
-            lines = ledger.read().splitlines()
-    except (OSError, UnicodeError) as error:
+        if lines is None:
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+        scope = scope_state(path, lines)
+    except (OSError, AttributeError, ValueError, KeyError, IndexError, TypeError) as error:
         return str(error)
 
     if review is not None:
@@ -198,7 +314,7 @@ def check_findings(path, *, archive=False, review=None):
         if completed >= today - timedelta(days=90):
             return "Within retention period"
 
-    inventory = set()
+    inventory = set(scope.inventory)
     recorded = False
     findings = {}
     blockers = set()
@@ -209,6 +325,7 @@ def check_findings(path, *, archive=False, review=None):
     fixed_at = {}
     origins, openings, frozen, receipts = {}, {}, {}, {}
     batches, reports = set(), set()
+    missing, reconciled, approvals = {}, set(), set()
     for number, line in enumerate(lines, 1):
         fields = [part.strip() for part in line.strip().split("|")]
         label = fields[0]
@@ -217,13 +334,40 @@ def check_findings(path, *, archive=False, review=None):
             try:
                 event = json.loads(line.partition("|")[2])
                 record_origins(origins, event)
+                if event["action"] == "reconcile":
+                    sources = {k: v["token"] for k, v in event["records"].items()}
+                    expected, additions = reconciliation(path, lines[:number - 1], sources)
+                    if (not event["approval"].strip() or event["approval"] in approvals or not event["reason"].strip()
+                            or any(event[k] != v for k, v in expected.items())
+                            or lines[number:number + len(additions)] != additions):
+                        return f"Invalid reconciliation on line {number}"
+                    for key, record in expected["records"].items():
+                        if record["fixed"] < number:
+                            if missing.pop(record["fixed"], None) != key:
+                                return f"{key} has no missing receipt"
+                        else:
+                            receipts[key] = (f"{record['evidence']} row {key}",
+                                             f"verified by {record['token']} @ {record['snapshot']}")
+                        reconciled.add(key)
+                if event.get("approval"):
+                    approvals.add(event["approval"])
+                if event["action"] == "report":
+                    if "sha256" in event and report_file(path, event["evidence"])[1] != event["sha256"]:
+                        return f"Changed verification evidence on line {number}"
+                    for key in reconciled:
+                        if later_evidence(path, event, key):
+                            return f"{key} has later review evidence on line {number}"
                 if event["action"] == "batch":
                     if event["batch"] in batches:
                         return f"Duplicate batch on line {number}"
                     batches.add(event["batch"])
+                    mixed = event.get("origins", {})
+                    if "origins" in event and (event["stage"] != "code" or set(mixed) != set(event["cases"])
+                                               or set(mixed.values()) != {"plan", "code"}):
+                        return f"Invalid implementation batch on line {number}"
                     for key in event["cases"]:
                         if (findings.get(key) in ("open", "selected")
-                                and origins.get(key, "code") == event["stage"]):
+                                and origins.get(key, "code") == mixed.get(key, event["stage"])):
                             frozen[key] = (event["stage"], event["batch"])
                 elif event["action"] == "report" and event["role"] == "verify":
                     if event["token"] in reports:
@@ -235,8 +379,8 @@ def check_findings(path, *, archive=False, review=None):
                         if verdict == "resolved":
                             receipts[key] = (event["proof"][key].strip(),
                                              f"verified by {event['token']} @ {event['snapshot']}")
-            except (AttributeError, KeyError, TypeError, ValueError):
-                return f"Invalid cycle event on line {number}"
+            except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError) as exc:
+                return f"Invalid cycle event on line {number}: {exc}"
             continue
         if label == "Full review":
             error = record_full_review(fields, number, reviews, fixed_at)
@@ -265,6 +409,7 @@ def check_findings(path, *, archive=False, review=None):
                 continue
             if findings.get(key) == "open" and openings.get(key) == (basis, evidence):
                 continue
+            reconciled.discard(key)
             openings[key] = (basis, evidence)
             fixed_at.pop(key, None)
             if basis not in ("Critical", "Required", "Nit", "Optional", "FYI"):
@@ -283,7 +428,11 @@ def check_findings(path, *, archive=False, review=None):
         elif key in critical and state in ("accepted", "deferred"):
             return f"{key} is Critical: only a verified fix or a disproof closes it"
         elif key in current and state in ("accepted", "deferred"):
-            return f"{key} belongs to the current change"
+            if state != "deferred" or scope.invalid.get(key) != number:
+                return f"{key} belongs to the current change"
+            if not WAITS.fullmatch(basis) or not evidence.startswith(f"user approved {key} "):
+                return f"Invalid historical deferral for {key}"
+            continue
         elif state in ("selected", "noted"):
             if key in blockers or findings[key] == "selected":
                 return f"{key} cannot be treated as advisory"
@@ -293,7 +442,7 @@ def check_findings(path, *, archive=False, review=None):
             if not re.fullmatch(r"verified by (?!self @|author @).+ @ .+", evidence, re.IGNORECASE):
                 return f"{key} needs independent verification at the reviewed revision"
             if managed and receipts.get(key) != (basis, evidence):
-                return f"{key} needs a fresh independent report for this opening"
+                missing[number] = key
             fixed_at[key] = number
         elif state == "accepted":
             named = f"user approved {key} " if key in blockers else "user approved "
@@ -316,28 +465,68 @@ def check_findings(path, *, archive=False, review=None):
 
     if review is not None:
         return "Use cycle.py reserve on managed tickets" if managed else ""
-    if not recorded:
+    if not recorded and not preview:
         return "Missing Review IDs inventory"
     unresolved = inventory.symmetric_difference(findings)
+    if scope.deadlines is not None and not preview:
+        known = scope.known_points()
+        if Path(path).parent.name != "archive":
+            unknown = [p for p in due if scopes.point(p) not in known]
+            if unknown:
+                return "Undeclared deadline: " + ", ".join(sorted(unknown))
+        for key, (_, _, when, _) in scopes.required_waits(lines).items():
+            if key not in scope.invalid and scopes.point(when) not in known:
+                return "Undeclared finding deadline: " + key
+    planned = scope.owners.keys() - scope.modified
     unresolved.update(key for key, state in findings.items()
-                      if state == "selected" or (state == "open" and key in blockers))
+                      if state == "selected" or (state == "open" and key in blockers and key not in planned))
+    if focus in scope.sealed and scope.active and scope.piece != focus and scope.piece not in scope.merged:
+        later = scope.order.index(focus) < scope.order.index(scope.piece)
+        if later and all(scopes.point(p) != scopes.point(scope.piece) for p in due):
+            for key in scope.local_findings:
+                if (scope.local_findings[key] == scope.piece and key in current and key not in critical
+                        and findings.get(key) == "open" and openings[key][0] == "Required"
+                        and key in inventory and key not in planned):
+                    unresolved.discard(key)
+    points = [*due]
+    if scope.piece:
+        points.append(focus or scope.piece)
+        if not preview:
+            unresolved.update(scope.due(points))
+            unresolved.update(scope.moved_due(due))
+        if closing or archive or lines[-1].startswith("Phase 9: completed "):
+            unresolved.update(scope.due(scope.order))
+            unresolved.update(set(scope.order) - scope.merged.keys())
+            unresolved.update(scope.external)
+    if not preview and (points or closing):
+        try:
+            unresolved.update(name for name, ticket, when, _ in waiting_findings(path)
+                              if any(same_point(when, p) for p in points)
+                              or any(same_ticket(ticket, value) for value in closing))
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, IndexError) as exc:
+            return str(exc) or "Invalid scope history"
     if archive:
-        unresolved.update(key for key, state in findings.items() if state in ("open", "deferred"))
+        unresolved.update(key for key, state in findings.items()
+                          if state in ("open", "deferred") and key not in planned)
+    errors = []
+    if missing:
+        errors.append("Missing independent verification receipts: " + ", ".join(
+            f"{key} (line {n})" for n, key in missing.items()))
     if unresolved:
-        return "Missing or unresolved findings: " + ", ".join(sorted(unresolved))
-    return ""
+        errors.append("Missing or unresolved findings: " + ", ".join(sorted(unresolved)))
+    return "\n".join(errors)
 
 
-def check_ledgers(path):
+def check_ledgers(path, *, due=(), closing=(), focus=None):
     """Check this ledger, and each archived one beside it that has deferred a finding."""
-    errors = [check_findings(path)]
+    errors = [check_findings(path, due=due, closing=closing, focus=focus)]
     for old in archives(path):
         try:
-            holds_deferral = re.search(rb"\|\s*deferred\s*\|", old.read_bytes())
+            holds_deferral = re.search(rb'\|\s*deferred\s*\||"external"\s*:', old.read_bytes())
         except OSError as error:
             errors.append(str(error))
             continue
-        error = check_findings(old) if holds_deferral else ""
+        error = check_findings(old, due=due) if holds_deferral else ""
         if error:
             errors.append(f"archive/{old.name}: {error}")
     return "\n".join(filter(None, errors))
@@ -468,7 +657,12 @@ def gated(text):
 
 def completed(path):
     lines = path.read_text(errors="replace").strip().splitlines()
-    return bool(lines) and lines[-1].startswith("Phase 9: completed ")
+    if not lines or not lines[-1].startswith("Phase 9: completed "):
+        return False
+    try:
+        return not scope_state(path, lines).piece or not check_findings(path)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return False
 
 
 def before_tool(data):
@@ -525,7 +719,17 @@ def before_tool(data):
         ids = re.search(r"(?im)^Findings to verify:\s*([^\n]+)", prompt)
         if not ids or set(re.findall(r"\bF\d+\b", ids[1])) != set(batch["cases"]) or not re.search(r"(?im)^Round: delta", prompt):
             raise ValueError("Use only the frozen IDs and delta")
-    cycle.transition(path, "use", dict(token=match[1]))
+    if slot["role"] == "gap" and slot.get("version") == 3:
+        rounds = re.findall(r"(?im)^Round:[ \t]*(\w+)", prompt)
+        if rounds != ["gap"]:
+            raise ValueError("A focused review needs one gap round")
+    use = dict(token=match[1])
+    if "brief" in slot:
+        blocks = re.findall(r"(?im)^Review criteria: (.+)$", prompt)
+        if len(blocks) != 1 or json.loads(blocks[0]) != slot["brief"]:
+            raise ValueError("Supply the exact frozen review criteria")
+        use["brief"] = slot["brief"]
+    cycle.transition(path, "use", use)
 
 
 def main():
@@ -595,13 +799,12 @@ if __name__ == "__main__":
                 or not set(options[::2]) <= {"--due", "--closing"}):
             sys.exit("Usage: --check-findings PATH [--due POINT]... [--closing TICKET]...")
         chosen = list(zip(options[::2], options[1::2]))
-        waiting = waiting_findings(sys.argv[2])
-        reached = [name for name, ticket, point, _ in waiting
-                   if any(same_point(point, value) if option == "--due" else same_ticket(ticket, value)
-                          for option, value in chosen)]
-        error = check_ledgers(sys.argv[2])
-        if reached:
-            error = "\n".join(filter(None, [error, "Deferred Required findings are due now: " + ", ".join(reached)]))
+        try:
+            waiting = waiting_findings(sys.argv[2])
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, IndexError) as exc:
+            sys.exit(str(exc) or "Invalid scope history")
+        error = check_ledgers(sys.argv[2], due=[v for k, v in chosen if k == "--due"],
+                              closing=[v for k, v in chosen if k == "--closing"])
         if not error and waiting:
             print("Deferred Required findings:\n" + "\n".join(
                 f"{name} (ticket {ticket}, due {point}): {why}" for name, ticket, point, why in waiting))

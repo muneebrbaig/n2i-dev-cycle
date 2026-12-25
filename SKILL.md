@@ -136,10 +136,15 @@ archival. Fix only explicitly selected IDs within approved scope.
 Freeze one consolidated batch before edits. Test each root cause first, revalidate affected
 inputs and dispatch one independent verification per batch for the original failures and
 direct regressions through affected consumers. Freeze automatic fixes when blockers clear.
-If incomplete, regressed, partial, missing or blocked, stop before another fix or review.
+If a mandatory or selected fix lacks a resolved verdict, or a regression or blocker
+remains, stop before another fix or review. Keep unselected advisories separate.
+Use `references/review-budget.md` for mixed implementation batches and approved
+`cycle.py reconcile` recovery of omitted verdicts. Never edit history or rerun a read.
 Report IDs, evidence, impact and remaining budget. Spare rounds grant no permission.
 On unchanged inputs reuse completed checks and verdicts. Run `--check-findings` and
 `cycle.py ready` before handover. Never repeat completed discovery.
+Freeze criteria before dispatch. Keep one ticket ledger. Follow `references/review-budget.md` for
+`scopes`, per-PR approval and budgets, mixed verdicts, amendments, deadlines and closure.
 
 Stop at the first fix cascade. Compare smaller fixes, simplification and rollback of your own change.
 Feedback, CI and publication reuse this freeze. Never commit, push or publish without explicit authorization.

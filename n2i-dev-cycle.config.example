@@ -8,9 +8,9 @@
 # and the skill-generated progress.md checkpoint ledger.
 # All keys optional — skill falls back to defaults when unset. Format: KEY=value, one per line.
 
-# Branch name prefix for new feature branches (e.g. "mb/" -> mb/17-add-foo).
+# Branch name prefix for new feature branches (e.g. "work/" -> work/842-print-labels).
 # Default: derived from git user initials, else "dev/".
-BRANCH_PREFIX=mb/
+BRANCH_PREFIX=work/
 
 # Default scope when BOTH backend and frontend are detected and no scope token given.
 # One of: backend | frontend | both. Infer from requirements when unset. Ask if unclear.

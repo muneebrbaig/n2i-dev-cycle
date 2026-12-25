@@ -83,9 +83,15 @@ Add the skill's local-state folder to `.gitignore` (for `n2i-sec-audit`, `.n2i-s
 
 ## How updates reach people
 
-- A change pushed to `main` here reaches every engineer within about a week, with no action on their side.
+- SessionStart checks out the whole skill when the recorded submodule commit
+  changes. It also checks for remote updates on a weekly schedule.
+  After an update, check that `.claude/skills/n2i-dev-cycle/hooks/` contains
+  `scopes.py`, `cycle.py` and `review-gate.py` from the same revision. The sync
+  hook runs silently, so a successful session start alone cannot confirm the update.
+  See [existing tickets](README.md#existing-tickets) before changing a ledger.
 - To pick one up sooner, delete `.git/n2i-skill-synced` in your clone and start a new Claude session.
-- There is no version pin. A bad push to `main` reaches everyone within a week. If a project needs a gate, track a release tag instead of `main`.
+- The default weekly remote update can advance past the project's recorded
+  submodule commit. The recorded commit alone does not pin the running version.
 - SessionStart alone does not register enforcement. Merge the shipped PreToolUse
   and Stop entries into project settings with paths under the project's active
   `.claude/skills/n2i-dev-cycle/hooks/` directory. Use one version of the skill,
@@ -153,6 +159,7 @@ Background: the n2i-dev-cycle skill and its agents (n2i-*.md) now ship inside th
 7. Verify and report a short checklist:
    - git submodule status shows .claude/skills/n2i-dev-cycle checked out (a commit hash with a leading space or +; a leading minus means not initialized).
    - .claude/skills/n2i-dev-cycle/SKILL.md exists.
+   - The same checkout has hooks/scopes.py beside hooks/cycle.py and hooks/review-gate.py.
    - .claude/agents/n2i-*.md are symlinks and each resolves (none dangling).
    - ~/.claude/skills and ~/.claude/agents contain no n2i-* entries (unless I chose to keep them in step 4).
    - git status --short shows no unexpected changes.

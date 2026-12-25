@@ -1,6 +1,7 @@
 """Exercise both manifests' shared policy with synthetic inputs and no live reviewers."""
 import concurrent.futures
 import fcntl
+import json
 import os
 import subprocess
 import sys
@@ -73,6 +74,214 @@ class CycleTest(unittest.TestCase):
         self.code.write_text("color = 'blue' if missing else supplied\n")
         self.validate()
         return self.reserve("verify")
+
+    def omitted(self):
+        self.discovery()
+        self.append("Review IDs | F02 F03\nFinding F02 | open | Critical | wrong address")
+        self.append("Finding F03 | open | Nit | wrapping")
+        # The legacy registration omitted two cases from the independent report.
+        self.append(cycle.PREFIX + json.dumps(dict(action="batch", batch="old", stage="code",
+                                                   cases={"F01": "blue"}, snapshot=self.call("status")["snapshot"])))
+        self.code.write_text("color = 'navy'\n")
+        self.validate()
+        slot = dict(action="reserve", role="verify", stage="code", token="b" * 32, batch="old",
+                    snapshot=self.call("status")["snapshot"])
+        token = slot["token"]
+        self.append(cycle.PREFIX + json.dumps(slot))
+        self.call("use", token=token)
+        report = self.ledger.with_name("reader.txt")
+        report.write_text("| F01 | RESOLVED | blue |\n| F02 | **RESOLVED** | address |\nF03: RESOLVED — wrapped\n")
+        event = dict(slot, action="report", ids=[], evidence=report.name,
+                     verdicts={"F01": "resolved"}, proof={"F01": "blue"})
+        self.append(cycle.PREFIX + json.dumps(event))
+        for key in ("F01", "F02", "F03"):
+            proof = "blue" if key == "F01" else f"reader.txt row {key}"
+            self.append(f"Finding {key} | fixed | {proof} | verified by {token} @ {slot['snapshot']}")
+        return report, {"F02": token, "F03": token}
+
+    def test_reconcile_preserves_history_and_rechecks_evidence(self):
+        report, sources = self.omitted()
+        before = self.ledger.read_text()
+        with self.assertRaisesRegex(ValueError, "F02.*F03"):
+            self.call("ready")
+        preview = self.call("reconcile", sources=sources, dry_run=True)
+        self.assertEqual(before, self.ledger.read_text())
+        args = dict(sources=sources, digest=preview["digest"], reason="omitted rows")
+        with self.assertRaises(ValueError):
+            self.call("reconcile", **args)
+        args["approval"] = "turn 9 for both rows"
+        with self.assertRaises(ValueError):
+            self.call("reconcile", **dict(args, sources={"F02": sources["F02"]}))
+        original = report.read_text()
+        report.write_text(original + "changed\n")
+        with self.assertRaises(ValueError):
+            self.call("reconcile", **args)
+        report.write_text(original)
+        self.call("reconcile", **args)
+        self.assertTrue(self.ledger.read_text().startswith(before))
+        self.call("ready")
+        with self.assertRaises(ValueError):
+            self.call("reconcile", **dict(args, approval="turn 10"))
+        report.write_text(original + "changed\n")
+        with self.assertRaises(ValueError):
+            self.call("ready")
+
+    def test_reconcile_rejects_reused_decisions_and_duplicate_dispatch(self):
+        _, sources = self.omitted()
+        self.call("extend", kind="blind", approval="turn 2", reason="different decision", ids=[])
+        preview = self.call("reconcile", sources=sources, dry_run=True)
+        with self.assertRaisesRegex(ValueError, "Decision already used"):
+            self.call("reconcile", sources=sources, digest=preview["digest"], reason="missing", approval="turn 2")
+        self.append(cycle.PREFIX + json.dumps(dict(action="use", token=sources["F02"])))
+        with self.assertRaises(ValueError):
+            self.call("reconcile", sources=sources, dry_run=True)
+
+    def test_reconciliation_rejects_ambiguous_or_unbound_rows(self):
+        report, sources = self.omitted()
+        original, ledger = report.read_text(), self.ledger.read_text()
+        for replacement in ("PARTIAL", "OPEN", "REGRESSED", "UNVERIFIED", "NOT RESOLVED", "RE**SOLVED", ""):
+            report.write_text(original.replace("**RESOLVED**", replacement))
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                self.call("reconcile", sources=sources, dry_run=True)
+        for extra in ("F02: PARTIAL — missing\n", "| F02 | RESOLVED | repeated |\n", "F02 is still open\n"):
+            report.write_text(original + extra)
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.call("reconcile", sources=sources, dry_run=True)
+        report.write_text(original)
+        for change in (ledger.replace("reader.txt row F02", "reader.txt row F03"),
+                       ledger.replace('"action": "use"', '"action": "missing"'),
+                       ledger.replace(" @ ", " @ wrong"),
+                       ledger + "Finding F02 | open | Critical | new failure\n",
+                       ledger.replace("reader.txt", "../reader.txt"),
+                       ledger.replace('"role": "verify"', '"role": "execution"', 1)):
+            self.ledger.write_text(change)
+            with self.assertRaises(ValueError):
+                self.call("reconcile", sources=sources, dry_run=True)
+        self.ledger.write_text(ledger)
+        report.unlink()
+        with self.assertRaises(ValueError):
+            self.call("reconcile", sources=sources, dry_run=True)
+
+    def test_later_report_invalidates_omitted_resolution(self):
+        report, sources = self.omitted()
+        later = report.with_name("later.txt")
+        later.write_text("F02: PARTIAL — not printable\n")
+        self.append(cycle.PREFIX + json.dumps(dict(action="report", role="verify", stage="code",
+                                                   token="later", evidence=later.name, verdicts={}, ids=[])))
+        with self.assertRaisesRegex(ValueError, "F02"):
+            self.call("reconcile", sources=sources, dry_run=True)
+
+    def test_register_exact_file_inventory_before_consuming_report(self):
+        token = self.fix()
+        self.call("use", token=token)
+        report = self.ledger.with_name("check.txt")
+        report.write_text("| F02 | RESOLVED | font |\n")
+        args = dict(token=token, evidence=report.name, ids=[], verdicts={"F01": "resolved"}, proof={"F01": "blue"})
+        with self.assertRaisesRegex(ValueError, "missing.*F01.*extra.*F02"):
+            self.call("report", **args)
+        report.write_text("| F01 | PARTIAL | font |\n")
+        with self.assertRaisesRegex(ValueError, "F01"):
+            self.call("report", **args)
+        with self.assertRaisesRegex(ValueError, "missing.*F01.*extra.*F03"):
+            self.call("report", **dict(args, verdicts={"F03": "resolved"}))
+        with self.assertRaisesRegex(ValueError, "F01"):
+            self.call("report", **dict(args, evidence="F01: PARTIAL — missing"))
+        self.append("Review IDs | F02\nFinding F02 | open | Nit | font")
+        report.write_text("| F01 | RESOLVED | blue |\n| F02 | PARTIAL | font |\n")
+        with self.assertRaises(ValueError):
+            self.call("report", **args, observations={"F01": "partial"})
+        self.call("report", **args, observations={"F02": "partial"})
+        self.call("ready")
+        report.write_text("F01: OPEN — still missing\n")
+        with self.assertRaises(ValueError):
+            self.call("ready")
+
+    def test_mixed_implementation_keeps_both_budgets_and_code_discovery(self):
+        self.start("high")
+        self.finish(self.reserve("contract", "plan"), ["F01"])
+        self.append("Finding F01 | open | Required | current: color")
+        self.append("Review IDs | F02\nFinding F02 | open | Critical | address")
+        self.call("batch", stage="code", implementation=True, cases={"F01": "blue", "F02": "street"})
+        for stage in ("plan", "code"):
+            self.assertEqual(self.call("status", stage=stage)["spent"], 1)
+        self.validate()
+        with self.assertRaisesRegex(ValueError, "No fix delta"):
+            self.reserve("verify")
+        self.code.write_text("color = 'navy'\n")
+        self.validate()
+        self.finish(self.reserve("verify"), verdicts={"F01": "resolved", "F02": "resolved"},
+                    proof={"F01": "blue checked", "F02": "street checked"})
+        with self.assertRaises(ValueError):
+            self.call("ready")
+        self.finish(self.reserve())
+        self.finish(self.reserve("execution"))
+        self.call("ready")
+
+    def test_reconcile_appends_absent_row_without_releasing_a_stop(self):
+        _, sources = self.omitted()
+        self.ledger.write_text(self.ledger.read_text().split("Finding F03 | fixed")[0])
+        self.call("stop", reason="await scope decision")
+        preview = self.call("reconcile", sources=sources, dry_run=True)
+        self.call("reconcile", sources=sources, digest=preview["digest"], approval="turn 7", reason="missing rows")
+        self.assertFalse(cycle.GATE["check_ledgers"](self.ledger))
+        with self.assertRaisesRegex(ValueError, "Stopped"):
+            self.call("ready")
+        before = self.ledger.read_text()
+        self.ledger.write_text(before.replace("wrong address", "different address"))
+        self.assertTrue(cycle.GATE["check_ledgers"](self.ledger))
+        self.ledger.write_text(before)
+        self.append("Finding F02 | open | Critical | regression")
+        self.append(next(line for line in before.splitlines() if line.startswith("Finding F02 | fixed")))
+        self.assertTrue(cycle.GATE["check_ledgers"](self.ledger))
+
+    def test_reconcile_rejects_conflicting_registered_rows_and_later_discovery(self):
+        report, sources = self.omitted()
+        original = report.read_text()
+        report.write_text(original.replace("F01 | RESOLVED", "F01 | PARTIAL"))
+        with self.assertRaises(ValueError):
+            self.call("reconcile", sources=sources, dry_run=True)
+        report.write_text(original)
+        later = report.with_name("later.txt")
+        later.write_text("| F03 | OPEN | still wraps |\n")
+        self.append(cycle.PREFIX + json.dumps(dict(action="report", stage="code", role="contract",
+                                                   token="later", evidence=later.name, ids=[])))
+        with self.assertRaisesRegex(ValueError, "F03"):
+            self.call("reconcile", sources=sources, dry_run=True)
+
+    def test_selected_partial_requires_disposition_and_resume(self):
+        self.start("low")
+        self.append("Review IDs | F01\nFinding F01 | open | Optional | spacing")
+        self.append("Finding F01 | selected | user approved F01 turn 1 | fit width")
+        self.batch()
+        self.code.write_text("width = 40\n")
+        self.validate()
+        self.finish(self.reserve("verify"), verdicts={"F01": "partial"}, proof={"F01": "narrow case fails"})
+        status = self.call("status")
+        self.assertEqual(status["active"], ["F01"])
+        self.assertEqual(status["stopped"]["ids"], ["F01"])
+        self.append("Finding F01 | deferred | ticket #7 | user approved F01 turn 2")
+        self.call("extend", kind="resume", ids=[], reason="deferral", approval="turn 3")
+        self.call("resume")
+        self.call("ready")
+
+    def test_mixed_batch_cannot_reuse_either_stage_allowance(self):
+        self.start("high")
+        self.finish(self.reserve("contract", "plan"), ["F01", "F02"])
+        self.append("Finding F01 | open | Required | current: first plan gap")
+        self.call("batch", stage="plan", cases={"F01": "field"})
+        self.finish(self.reserve("verify", "plan"), verdicts={"F01": "resolved"}, proof={"F01": "field"})
+        self.append("Finding F02 | open | Required | current: another plan gap")
+        self.append("Finding F01 | open | Critical | missing in implementation")
+        cases = {"F01": "field on disk", "F02": "address"}
+        with self.assertRaisesRegex(ValueError, "approval"):
+            self.call("batch", implementation=True, cases=cases)
+        self.call("extend", stage="plan", ids=sorted(cases), kind="batch", approval="turn 6", reason="both")
+        batch = self.call("batch", implementation=True, cases=cases)
+        self.assertEqual(batch["origins"], {"F01": "code", "F02": "plan"})
+        self.assertEqual(self.call("status", stage="plan")["spent"], 2)
+        self.call("extend", stage="plan", ids=sorted(cases), kind="batch", approval="turn 7", reason="separate")
+        with self.assertRaises(ValueError):
+            self.call("batch", stage="plan", cases={"F02": "reuse"})
 
     def test_duplicate_dispatch_across_sessions_and_provider_changes(self):
         self.start()

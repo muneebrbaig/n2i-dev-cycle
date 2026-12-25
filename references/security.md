@@ -7,7 +7,7 @@ Applies to every backend change. Read alongside `backend-standards.md`.
 3. Cross-org: `organizationId` param honored only for `>= SuperOrgManager` — **on writes, not just reads.**
    Read paths usually get this for free through a shared scoping helper (e.g. `GetOrganizationScoped(query, userRole, userOrganizationId, explicitOrganizationId)`), which silently ignores `explicitOrganizationId` for non-super roles. Writes have no equivalent by default — resist writing the check inline in every `CreateAsync`:
    ```csharp
-   // WRONG — copy-pasted across a real codebase 10 times before anyone noticed:
+   // Missing role check on a cross-organization write.
    var organizationId = explicitOrganizationId ?? userOrganizationId;   // no role check at all
    ```
    ```csharp
@@ -15,7 +15,7 @@ Applies to every backend change. Read alongside `backend-standards.md`.
    // (e.g. ResolveWriteOrganizationId) if the project doesn't already have one, so new
    // write endpoints can't reintroduce the gap by skipping the inline check:
    if (!string.IsNullOrEmpty(explicitOrganizationId) && userRole < OrganizationRole.SuperOrgManager) {
-     throw new KoolException("Unauthorized: Only super roles can access other organizations.");
+     throw new UnauthorizedAccessException("Unauthorized: Only super roles can access other organizations.");
    }
    var organizationId = explicitOrganizationId ?? userOrganizationId;
    ```
@@ -30,7 +30,7 @@ Applies to every backend change. Read alongside `backend-standards.md`.
      var userRole = contextAccessor.GetCurrentOrganizationRole();
      var userOrganizationId = contextAccessor.GetCurrentOrganizationIdOrThrow();
      if (!string.IsNullOrEmpty(explicitOrganizationId) && userRole < OrganizationRole.SuperOrgManager) {
-       throw new KoolException("Unauthorized: Only super roles can access other organizations.");
+       throw new UnauthorizedAccessException("Unauthorized: Only super roles can access other organizations.");
      }
      return (userRole, userOrganizationId, explicitOrganizationId ?? userOrganizationId);
    }

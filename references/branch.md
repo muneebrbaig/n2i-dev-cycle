@@ -7,7 +7,7 @@ Use in Phase 2. Reuse decisions already approved in Phase 1.
 
 2. Check current branch vs ticket/task:
    - If ticket mode: expected branch pattern is `<BRANCH_PREFIX><ticket-number>-<slug>`
-     (e.g. with prefix `mb/` → `mb/17-add-user-name-to-kashaf-pdf`)
+     (e.g. with prefix `work/` → `work/842-print-labels`)
    - If current branch matches ticket → proceed
    - Reuse an approved branch choice. If still undecided and on main or another branch:
      - Suggest branch name based on ticket/prompt

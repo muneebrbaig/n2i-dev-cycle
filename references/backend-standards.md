@@ -62,22 +62,14 @@ public static void ConfigureMyEntity(this ModelBuilder builder)
 
 ## Service Patterns
 
-**Context resolution — check for a shared helper before writing a local one.** One
-multi-tenant codebase hit ~30 services that each hand-rolled their own private
-`ResolveContext`/`ResolveOrg` method with this exact body, because the reference pattern
-below used to show it as step 1 of every new service. Before adding one:
+**Context resolution.** Check for a shared helper before writing a local one.
 
-1. Look for an existing `IOrganizationContextAccessor` extension in the project's shared/Kernel
-   layer (e.g. `ResolveWriteContext`, `ResolveWriteOrganizationId`) that already does this.
-2. If it exists but only returns the scalar org id and this method *also* needs `role`/
-   `userOrgId` for a `GetOrganizationScoped` call in the same method, don't call the scalar
-   helper **and** separately re-derive role/userOrgId (that's a redundant second throw-check
-   per request, and it's the mistake that made 7 of #18's 30 services need fixing). Add a
-   tuple-returning sibling once, in the shared layer, and have the scalar helper delegate to
-   it — not the other way around, and not a third local copy.
-3. Only write a local private method if the project genuinely has no shared helper yet —
-   and if so, put it in the shared layer, not the service class, so the next entity doesn't
-   reinvent it too.
+1. Look for an existing `IOrganizationContextAccessor` extension in the shared layer,
+   such as `ResolveWriteContext` or `ResolveWriteOrganizationId`.
+2. If the helper returns only the organization ID and the caller also needs
+   `role` and `userOrgId`, add one shared tuple-returning helper. Have the scalar
+   helper delegate to it so the request checks access once.
+3. If no helper exists, create it in the shared layer for reuse across services.
 
 ```csharp
 public class MyEntityService(IUnitOfWork unitOfWork) : IMyEntityService
@@ -180,9 +172,9 @@ Minimum per service: create happy path, create invalid (name + each FK), GetAll 
 - Naming entity `Task` (conflicts with `System.Threading.Tasks.Task`)
 - Failing silently: an empty or log-only `catch`, a caught exception turned into a success response or a default value, a fire-and-forget `Task` nobody awaits, a retry loop that never surfaces its last failure. Ask "if this fails in production, who finds out?" — if nobody, let it throw or return an error.
 - Reading an EF-generated identity (`entity.Id`) before `CommitAsync()`/`SaveChangesAsync()` — it's `0`/default until the save actually happens. If a later step in the same method needs the real id (e.g. a post-save re-fetch), commit right after the add, not at the end of the method.
-- Writing a local `ResolveContext`/`ResolveOrg` per service instead of checking for (or adding) a shared `ContextAccessor` extension first. One real codebase hit 30 services with this exact copy before it got caught. See `security.md` rule 3.
+- Writing a local `ResolveContext`/`ResolveOrg` per service instead of checking for (or adding) a shared `ContextAccessor` extension first. See `security.md` rule 3.
 - Calling a scalar context-resolution helper **and** separately re-deriving `role`/`userOrgId` in the same method — the throw-check runs twice per request. Use a tuple-returning variant instead.
-- Trusting an audit/dedup ticket's stated file count. Re-grep the actual pattern across the whole tree before planning — "12 services" turned out to be 30 once every shape of the duplicate was searched for, not just the one named in the ticket.
+- Trusting an audit/dedup ticket's stated file count. Search the whole tree for variations of the duplicate before planning.
 - Bulk regex/sed edits across many similar-but-not-identical files bleeding into unrelated code that happens to reuse the same variable/parameter names for a different purpose (e.g. a private helper's own `userRole` parameter getting overwritten by a blanket find-replace meant for call sites). A visual diff won't catch this reliably — rebuild after every batch, not just at the end.
 - Adding a new shared helper without checking whether an existing near-duplicate in the same file/class should collapse into it (delegate) instead of leaving a third copy of the same logic sitting alongside the first two.
 - Folding a genuine bug found mid-audit into a "pure refactor, no behavior change" ticket's scope. File it separately, even if it's a one-line fix — mixing concerns makes both harder to review and to revert independently.

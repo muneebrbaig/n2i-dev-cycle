@@ -94,8 +94,7 @@ interface others depend on.
    `~/.claude/skills/n2i-dev-cycle/scripts/install-agents.sh` to enable them. Until then
    the skill falls back to `general-purpose`." Don't run it unasked — it writes to `~/.claude`. Read project CLAUDE.md if present
    (try `CLAUDE.md`, then `claude.md` in repo root), and `.n2i-dev-cycle/notes.md` if
-   present. If `MIGRATION_DOCS` found, read it (plus `docs/phase3-porting-guide.md` if
-   present). If BACKEND=none and FRONTEND=none → ask user for project context.
+   present. If `MIGRATION_DOCS` found, read it and any linked migration guide. If BACKEND=none and FRONTEND=none → ask user for project context.
 
 2. **Sync project config** — `.n2i-dev-cycle/config` under the repo root
    (`git rev-parse --show-toplevel`). The `.n2i-dev-cycle/` folder is gitignored and holds

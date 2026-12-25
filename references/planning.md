@@ -113,6 +113,11 @@ consumer cases into tests. Present the result with approval requests still neede
 Reuse explicit approval covering an unchanged bounded plan.
 
 Plan approval alone never closes a finding.
+For multiple PRs, agree on the ordered IDs, work, review bases, targets and each
+finding's acceptance criteria per PR. Include the exact required evidence and
+individual deadline triggers. Obtain approval before expanding a criterion.
+Get build approval separately for each PR.
+Register the split via `scopes` in `references/review-budget.md` before the first build.
 
 **After approval, append `Phase 3: plan approved` to the ledger** (writing its first line
 now if Phase 1 hasn't). Check the ticket before any ledger write. Record the decision

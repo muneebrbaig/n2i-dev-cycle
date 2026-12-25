@@ -73,7 +73,8 @@ shared file. A local merge of duplicates grants no publishing or PR permission.
 
 After confirmed merge, run the Phase 5 `--check-findings` check on the current
 ticket again, with `--closing <ticket>`: a ticket can't close over its own deferred
-deferred Required findings. Record undecided advisories as noted without acceptance.
+Required findings. For a split ticket, require all recorded merges and every
+assigned obligation before archiving. Record undecided advisories as noted without acceptance.
 If the check fails, keep the ledger active and report the outstanding IDs
 or missing evidence. Never fabricate a clean inventory. Skip file operations
 outside Git. Even with zero lessons, finish a closed ticket with this last line,

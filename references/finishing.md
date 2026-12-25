@@ -10,7 +10,19 @@ content with the reviewed snapshot. Preserve the Phase 5 review freeze. Reuse
 successful full-suite evidence only for matching inputs. Run missing checks and
 `cycle.py ready`. A focused run cannot replace the complete suite. Check
 `--check-findings` before publication and again after CI changes.
-Add `--due <point>` for the target branch and every piece this merge completes.
+Add `--due <point>` for the target branch and every milestone reached. Pass the same
+points in `due` to `ready`, `publish` and `merged`. These check the retained PR automatically.
+Always declare `--due <original>` when the original milestone is reached. It checks all
+redistributed shares. Compare the full diff against the target and review base before
+shipping. Check uncovered changes. Include `target` in `publish`. Record confirmed merges
+via `references/review-budget.md` before cleanup, even during another build. Use the actual
+sealed head and target. The only code finding exemption is for an independently
+reported current Required defect attributed solely to a later active PR through
+`report.local`. Treat ambiguous impact, shared defects, reopens, Critical and
+unattributed findings as ticket blockers. This exception only records a completed
+merge. It grants no permission to publish, pause or close.
+Keep the ledger active through the last merge and any
+outstanding external proof.
 
 ## Step 2 — Confirm Base Branch
 

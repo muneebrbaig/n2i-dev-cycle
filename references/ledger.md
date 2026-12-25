@@ -5,6 +5,13 @@
 Use the gitignored `.n2i-dev-cycle/progress.md`. Outside Git keep discussion in chat.
 A missing durable ledger cannot establish review history.
 
+Keep one ledger through all PRs on the ticket. Read `cycle.py status` before resuming.
+Check `activated`, `paused`, `remaining`, `external`, `needs_read` and `stale` on scoped tickets.
+When inactive, `piece` identifies the last PR. Restore the intended checkout before activation.
+Match the active PR, branch, review base and target. Label phase notes with the PR ID.
+Use the multiple-PR procedure in `references/review-budget.md` before switching work.
+Never copy a budget into a second checkout or archive a PR as a completed ticket.
+
 - First line: `# <ticket-or-slug> — <one-line goal>`
 - One line per phase as it completes: `Phase N: <what landed> (<commit range>)`
 - Phase 4 intra-phase checkpoints get a line too.

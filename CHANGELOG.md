@@ -1,5 +1,45 @@
 # Changelog
 
+## 2.1.0 (2026-12-26)
+
+One ticket can now ship as several PRs, each with its own approval, budget and evidence.
+
+### Added
+- [Multiple PRs on one ticket](README.md#multiple-prs-on-one-ticket) share the
+  plan, decisions and finding IDs. Each approved PR has its own code fix budget
+  and evidence. You can pause work for feedback, return to an earlier PR and
+  record each merge before closing the ticket.
+- Approved amendments can add a PR or divide unfinished, unreviewed work while
+  preserving the original deadline. One finding can also require separate
+  proof at an external milestone through `external` and `resolve-external`.
+- Optional strict deadlines check each named trigger and reject unknown points.
+  Existing ledgers can opt in without rewriting history.
+
+### Changed
+- Review assignments and criteria freeze before dispatch. A mixed report credits
+  resolved IDs and keeps incomplete ones blocking. Carrying proof across a fix
+  requires independent confirmation that the change left it unaffected.
+- A focused gap review can supply missing proof. Correcting a known failure
+  still costs a fix batch. A batch covering both plan and code findings counts
+  against both budgets and preserves required discovery reviews.
+- [Evidence recovery](references/review-budget.md#omitted-verdicts) can record
+  verified resolutions omitted from earlier registrations with explicit approval.
+  Original reports, spending and stop decisions stay intact.
+
+### Fixed
+- Reaching an original milestone checks every redistributed share. Checking the
+  retained PR alone leaves the other shares open.
+- An unrelated defect confined to a later PR no longer prevents recording an
+  earlier verified merge. Ticket-wide blockers and reached deadlines still apply.
+
+### Upgrading
+- Follow the [installation and ledger upgrade steps](README.md#updating).
+  Keep the matching hooks together, including the new `hooks/scopes.py`.
+  The project sync script and hook registration template are unchanged.
+- Single-PR and existing multi-PR ledgers need no conversion. Back up active
+  history and review the exact preview before opting into a split or strict deadlines.
+  Keep older hooks away from ledgers using the new events.
+
 ## 2.0.0 (2026-12-25)
 
 The review process changes and existing installs need the steps under Upgrading.
@@ -92,7 +132,7 @@ The review process changes and existing installs need the steps under Upgrading.
 ### Added
 - `references/prepush-prompt.md` standing checks: cached or displayed state kept in sync, Retry and
   failure paths, destructive cleanup and per-role endpoint tests, new tests that must fail once and
-  boundary-size tests, and case-only path clashes (from a client project's review rounds).
+  boundary-size tests, and case-only path clashes.
 - `REVIEW_CHECKLIST` config key: a project checklist file whose rules every pre-push review
   applies (`{checklist}` slot in `references/prepush-prompt.md`).
 - Delta review rounds: fixes for review findings get a re-review of the change since the last

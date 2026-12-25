@@ -154,7 +154,7 @@ question ("can we…", "is X possible"); bounded = a change to something that al
 exists (a rename, a field, one endpoint, a fix); architectural = a new subsystem or an
 interface others depend on.
 
-1. **Detect project** from dynamic context. Read project AGENTS.md/claude.md and `.n2i-dev-cycle/notes.md` if present. If migration doc configured, read it (plus `docs/phase3-porting-guide.md` if present). If BACKEND=none and FRONTEND=none → ask for project context.
+1. **Detect project** from dynamic context. Read project AGENTS.md/claude.md and `.n2i-dev-cycle/notes.md` if present. If migration doc configured, read it and any linked migration guide. If BACKEND=none and FRONTEND=none → ask for project context.
 
 2. **Sync project config** — `.n2i-dev-cycle/config` under repo root (`git rev-parse --show-toplevel`); the `.n2i-dev-cycle/` folder is gitignored and holds all repo-scoped skill state. Skip if not a git repo (use detected values in memory).
    - **First run (`CONFIG=none`):** propose a `config` from detected values (`DB_ENGINE` from detection — ask "Postgres or SQL Server?" if ambiguous default; `BRANCH_PREFIX` if derivable; `MIGRATION_DOC`/`FORGE` if already known). Show file + path + the `.gitignore` line (`.n2i-dev-cycle/`), ask once. Yes → create folder+file, append `.n2i-dev-cycle/` to repo `.gitignore` if missing (user commits that). No → in-memory for this run, don't re-ask.
@@ -334,10 +334,15 @@ archival. Fix only explicitly selected IDs within approved scope.
 Freeze one consolidated batch before edits. Test each root cause first, revalidate affected
 inputs and dispatch one independent verification per batch for the original failures and
 direct regressions through affected consumers. Freeze automatic fixes when blockers clear.
-If incomplete, regressed, partial, missing or blocked, stop before another fix or review.
+If a mandatory or selected fix lacks a resolved verdict, or a regression or blocker
+remains, stop before another fix or review. Keep unselected advisories separate.
+Use `references/review-budget.md` for mixed implementation batches and approved
+`cycle.py reconcile` recovery of omitted verdicts. Never edit history or rerun a read.
 Report IDs, evidence, impact and remaining budget. Spare rounds grant no permission.
 On unchanged inputs reuse completed checks and verdicts. Run `--check-findings` and
 `cycle.py ready` before handover. Never repeat completed discovery.
+Freeze criteria before dispatch. Keep one ticket ledger. Follow `references/review-budget.md` for
+`scopes`, per-PR approval and budgets, mixed verdicts, amendments, deadlines and closure.
 
 ---
 
@@ -397,13 +402,15 @@ Only on explicit user request:
 
 Follow `references/finishing.md`. Require complete current validation, explicit
 authorization and a fresh secret scan before publication, including without hosts'
-hooks. Run `--check-findings` with `--due <point>` for the base and each piece.
+hooks. Run `--check-findings` with `--due <point>` for the base and each reached
+milestone. The retained PR is checked automatically. Always declare the original
+milestone when reached so all redistributed shares are checked.
 Compare the published base, head and complete diff with reviewed work and verified
 deltas. Stop for unreviewed changes. Apply the same freeze to CI repairs.
 Preserve ignored state and archives before any authorized cleanup.
 
 **Save Qwen memory observation + final ledger line** (shipped, CI green, merged).
-The ledger is archived at the end of Phase 9.
+Keep the ledger active between PRs. Archive only after the whole ticket clears Phase 9.
 
 ---
 
@@ -525,8 +532,7 @@ public static void ConfigureMyEntity(this ModelBuilder builder)
 #### Service Patterns
 
 Context resolution: check for a shared `IOrganizationContextAccessor` extension
-(e.g. `ResolveWriteContext`) before writing a per-service private method — 30 services in
-one real codebase each reinvented this before it got caught. See Security rule 3.
+(e.g. `ResolveWriteContext`) before writing a per-service private method. See Security rule 3.
 
 ```csharp
 public class MyEntityService(IUnitOfWork unitOfWork) : IMyEntityService

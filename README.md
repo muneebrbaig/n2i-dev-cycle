@@ -6,10 +6,10 @@ A development skill for [Claude Code](https://docs.anthropic.com/en/docs/claude-
 and Codex. Start with a ticket, prompt or spec. The skill helps you agree on scope,
 write tests, implement the change and verify it. You decide when to publish.
 
-Built for [Null2Infinity](https://null2infinity.com)'s multi-tenant .NET and Angular
-projects. You can [use another stack](#using-with-a-different-stack) through project config.
+The default stack uses .NET and Angular. You can [use another stack](#using-with-a-different-stack) through project config.
 
-[Installation](#installation) · [Usage](#usage) · [Review rules](#review-and-stopping-rules) ·
+[Installation](#installation) · [Updating](#updating) · [Usage](#usage) ·
+[Multiple PRs](#multiple-prs-on-one-ticket) · [Review rules](#review-and-stopping-rules) ·
 [Project settings](#project-detection) · [References](#embedded-references) · [Changelog](CHANGELOG.md)
 
 ## What It Does
@@ -75,10 +75,31 @@ existing ticket, reconcile local and published reviews first. A completed review
 still counts when an extra read was skipped. See the [review budget guide](references/review-budget.md)
 for importing history, replacing lost reports and recovering stale reservations.
 
+A single implementation check can cover plan and code findings. It counts against
+both budgets and leaves required code reviews in place. If an older registration
+omitted verdicts, preview `cycle.py reconcile` with the original reviewer tokens.
+Approve only the exact IDs and evidence you verified. Recovery appends an audit
+record without changing validation, review limits or publication authority.
+
 Reuse successful checks while the relevant code, base, environment and validation
 inputs match. Verify live dependencies separately. A focused run cannot substitute
 for a full suite. Before handover, `review-gate.py --check-findings` reconciles IDs and
 `cycle.py ready` checks review coverage and validation in each active repository.
+
+### Multiple PRs on one ticket
+
+> Split the label change into two PRs. Read the ink color in the first and
+> print it in the second. Show me the plan before starting either PR.
+
+Keep one ticket ledger and one plan budget. Each PR needs its own build approval,
+code fix budget, checks and independent evidence. In this example, both PRs share
+one finding ID. The first review confirms the reader recognizes blue. The second
+must still confirm that the label prints in blue.
+
+Use the [multi-PR guide](references/review-budget.md#multiple-prs) to preview
+`cycle.py scopes`, return to an earlier PR with `pause` and `activate`, or split
+unfinished work with `revise-scopes`.
+Keep the ledger active until all PRs have merged and the ticket passes its closing check.
 
 ### What the diff checks catch
 
@@ -220,19 +241,45 @@ an explicit model. Restart Claude Code after linking, since agents load at sessi
 
 ### Updating
 
-Pull the new release, then re-run the install script, because a release can add agents and
-only the script links them:
+Update the skill, agents and hooks together. Both `hooks/cycle.py` and
+`hooks/review-gate.py` import `hooks/scopes.py`, even for a single PR.
+Check the active installation before resuming a ticket.
 
-```bash
-git -C ~/.claude/skills/n2i-dev-cycle pull
-~/.claude/skills/n2i-dev-cycle/scripts/install-agents.sh
-```
+- **Personal installs.** Update the clone your skills directory links to. For
+  Claude Code, rerun `scripts/install-agents.sh` to link any new agents. It only
+  manages agent links. Codex users can skip that step. For a personal Claude
+  Code checkout, run these commands after the release is available.
 
-Agents you already linked update on their own, since the links point at the repo files. If
-you installed the hooks, check `hooks/settings.snippet.json` for new entries to merge and
-read the release's "Upgrading" notes in `CHANGELOG.md`. The skill also checks at the start of
-every run and tells you once if an agent isn't linked. It never updates itself or links
-anything without asking.
+  ```bash
+  git -C ~/.claude/skills/n2i-dev-cycle pull --ff-only
+  ~/.claude/skills/n2i-dev-cycle/scripts/install-agents.sh
+  ```
+
+- **Bundled installs.** Follow the [project update instructions](PROJECT-INSTALL.md#how-updates-reach-people).
+  Check for a personal copy that shadows the project skill.
+- **Manual copies.** Copy `SKILL.md`, `SKILL.qwen.md`, `agents/`, `references/`, `scripts/`
+  and the complete `hooks/` directory from the same revision. Exclude local state
+  (`.n2i-dev-cycle/`), caches and the root maintenance files `AGENTS.md`,
+  `CLAUDE.md` and `CLAUDE.local.md`. Preserve the target project's settings and ledger.
+
+Check [hook registrations](#companion-hooks) for stale or duplicate paths and
+restart the host. Read the [upgrade notes](CHANGELOG.md#210-2026-12-26) before
+changing an active ledger.
+
+#### Existing tickets
+
+- **Single PR.** Keep the ledger as it is. Splitting work is optional.
+- **Already split.** Resume with `cycle.py status`. Keep the existing scope IDs,
+  approvals, spent budgets and reports. Do not register the split again.
+- **Moving to multiple PRs.** Back up the ledger, plans and reports privately.
+  Resolve pending work and preview the [proposed mapping](references/review-budget.md#multiple-prs)
+  with `dry_run:true`. Verify owners, deadlines, prior spending and evidence.
+  Get explicit approval for that exact preview and the first build. Apply it with
+  the returned digest, then check the preserved history and both gates.
+- **Strict deadlines.** Use `deadlines` when registering a split or opt in later
+  with an approved `declare-deadlines` preview. List each alternative trigger.
+  Strict checks reject unknown points. Existing ledgers keep their matching rules
+  until you opt in. Pass `--due` for each milestone reached, even after a split.
 
 ### Bundling into a team project
 
@@ -245,10 +292,11 @@ One hook serves every `n2i-*` skill a project bundles, such as
 [`n2i-sec-audit`](https://github.com/muneebrbaig/n2i-sec-audit), a companion skill that audits
 a codebase for security gaps. A second skill needs only its own submodule line.
 
-The hook pulls the latest `main` once a week per clone. To ship a fix sooner, bump the
-submodule pointer in the project and merge it: every clone picks it up on its next `git pull`
-and session start. When a release changes `scripts/project-sync.sh`, copy the new version over
-the project's `.claude/hooks/sync-n2i-skill.sh` in the same change.
+The hook checks for remote updates weekly. For an earlier update, change the
+project's submodule pointer. After pulling the project, start a session and
+[verify the active checkout](PROJECT-INSTALL.md#how-updates-reach-people).
+If a release changes `scripts/project-sync.sh`, copy it over the project's
+`.claude/hooks/sync-n2i-skill.sh` in the same change.
 
 ### Choosing a session model
 
@@ -277,9 +325,9 @@ claude
 
 ### Companion hooks
 
-Keep the complete skill directory together. The hooks share `hooks/project_context.py`
-for project settings and `hooks/cycle.py` for review reservations and validation
-records. Run the CLI from the target Git root.
+Keep `hooks/scopes.py` beside `hooks/cycle.py` and `hooks/review-gate.py`.
+It reads the PR history and needs no separate hook registration. The hooks share
+`hooks/project_context.py` for settings. Run the CLI from the target Git root.
 
 | Hook | Event | Purpose |
 |---|---|---|
@@ -419,7 +467,7 @@ lessons to the shared skill each require separate explicit approval. See
 
 | Key | Purpose |
 |---|---|
-| `BRANCH_PREFIX` | new-branch prefix (`mb/` → `mb/17-add-foo`); default: git-user initials, else `dev/` |
+| `BRANCH_PREFIX` | new-branch prefix (`work/` → `work/842-print-labels`); default: git-user initials, else `dev/` |
 | `DEFAULT_SCOPE` | `backend` \| `frontend` \| `both` when both are detected. Infer from requirements or ask if unclear |
 | `FORGE` | `gitlab` \| `github`, overriding remote-URL detection |
 | `DB_ENGINE` | `postgres` (default) \| `sqlserver` \| `auto` — DbUp only |
@@ -462,7 +510,7 @@ approval gates and review freeze in force throughout the ticket.
 - **`references/models.md`** — Claude tiers, native equivalents and session handoffs
 - **`references/execution.md`** — delegation boundaries and compatibility index
 - **`references/ledger.md`** — ticket checkpoints and resume rules
-- **`references/review-budget.md`** — history reconciliation, command examples, reservations and evidence reuse
+- **`references/review-budget.md`** — multi-PR setup, deadlines, reservations, evidence reuse and recovery
 - **`references/findings.md`** — severity, disposition, independent verification and due dates
 - **`references/memory.md`** — optional memory integration
 - **`references/intake.md`** — input modes, scope, configuration and project overrides

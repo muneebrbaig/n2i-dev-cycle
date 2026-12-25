@@ -119,8 +119,8 @@ dispute referee or permission question for an already approved role.
 Apply the Phase 5 exit gate and review freeze in the active manifest. When there
 are findings, use the blocker rules in `references/findings.md`. Freeze one batch
 and require one independent verification covering its IDs and direct regressions
-through affected consumers. A skip never verifies a fix. Stop on an incomplete
-verdict or cascade, even with remaining budget.
+through affected consumers. A skip never verifies a fix. Stop on a cascade or
+incomplete mandatory or selected fix, even with remaining budget.
 
 After testing authorized fixes re-run the `diff-review.md` checks on the fixes.
 Require a verdict per ID. A docs-only exemption applies only to unrelated prose
@@ -128,6 +128,8 @@ changing no claim or number. Confirm the reviewed base, complete diff and consum
 coverage. Preserve earlier dispositions. Before readiness run from each active root
 `python3 <skill-dir>/hooks/review-gate.py --check-findings .n2i-dev-cycle/progress.md`
 and `python3 <skill-dir>/hooks/cycle.py ready`. Use `Review: blocked` to report a stop.
+For a split ticket list outstanding PR obligations separately from deferrals.
+Follow `references/review-budget.md` to record explicit evidence and seal the PR.
 
 ---
 

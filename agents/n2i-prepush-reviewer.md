@@ -18,9 +18,22 @@ Use the assigned role. Contract covers design, domain, scope and consumers.
 Execution covers paths, failures, boundaries and test quality. A sole reader covers both.
 Always trace production-critical risks. Never dispatch another review.
 
+For a gap, cover only the missing evidence and affected consumers in the approved brief.
+On an initial read, check each assigned PR obligation against its criteria.
+Return a verdict row with concrete evidence per ID, even for a clean diff.
+Keep defects separate. Never claim coverage for a sibling PR.
+Follow the frozen criteria and required evidence. Keep stronger test ideas
+separate. If removal of a check must fail a test, a more subtle mutation that
+survives warrants investigation. Require a fix when it exposes a contract
+violation, regression or missing mandatory safeguard. Explain the violated rule.
+For each proposed unaffected ID independently trace the delta and consumers.
+Return `Unchanged F01: <specific evidence>` only when confirmed. If affected or uncertain,
+return an open, regressed or unverified verdict for that ID and stop. Never infer independence from file names.
+
 On a delta skip step 1. Trace only the original failures and direct regressions through
 affected consumers. No discovery review. Apply subsequent checks within this boundary.
-For each ID return resolved, partial, open, regressed or unverified with evidence.
+For each frozen ID return one row like `| F01 | RESOLVED | evidence |`.
+Use resolved, partial, open, regressed or unverified. Keep other observations separate.
 Report incidental serious issues separately. Stop after verdicts.
 
 1. Gather the full change: committed (`git diff <base>...HEAD`), uncommitted

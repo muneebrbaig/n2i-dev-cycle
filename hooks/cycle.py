@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import scopes
 from project_context import config, config_path, project_root
 
 GATE = runpy.run_path(str(Path(__file__).with_name("review-gate.py")))
@@ -30,6 +31,12 @@ def require(condition, message):
 def required(data, *keys):
     for key in keys:
         require(isinstance(data.get(key), str) and data[key].strip(), "Missing " + key)
+
+
+def check_ids(label, expected, actual):
+    missing, extra = set(expected) - set(actual), set(actual) - set(expected)
+    require(not missing and not extra,
+            f"{label} mismatch: missing {sorted(missing)}, extra {sorted(extra)}. Check frozen IDs and report rows.")
 
 
 def git(root, *args):
@@ -123,7 +130,9 @@ def findings(text):
                 origins.pop(key, None)
             if fields[1] == "open" and fields[2] in ("Critical", "Required"):
                 blockers.add(key)
-    return {k: origins[k] for k, v in states.items() if v == "selected" or (v == "open" and k in blockers)}
+    advisory = {k for k, v in states.items() if k not in blockers and v in ("open", "noted", "deferred")}
+    active = {k: origins[k] for k, v in states.items() if v == "selected" or (v == "open" and k in blockers)}
+    return active, advisory
 
 
 def filtered_suite(check):
@@ -230,7 +239,22 @@ def apply(path, action, args, hook):
         if events:
             require(events[0].get("ticket") == digest(text.splitlines()[0]), "Ledger belongs to another ticket")
 
+        lines = text.splitlines()
+        state = GATE["scope_state"](path, lines)
+        ticket_events = events
+        changes = ("revise-scopes", "resolve-external", "declare-deadlines", "credit-report", "supplement")
+        require(isinstance(args.get("due", []), list) and all(scopes.present(p) for p in args.get("due", [])),
+                "Supply due points as a list")
+        if state.piece:
+            events = [e for e in ticket_events if state.local(e)]
+            if "piece" in args and action not in ("activate", "merged"):
+                require(args["piece"] == state.piece, "Wrong active PR")
+            if action not in ("status", "activate", "merged", "scopes", *changes):
+                require(state.active, "Activate an approved PR first")
+
         def append(event, lines=()):
+            if state.piece and event["action"] not in ("activate", "merged", *changes):
+                event["piece"] = state.piece
             ledger.seek(0, 2)
             if text and not text.endswith("\n"):
                 ledger.write("\n")
@@ -246,9 +270,15 @@ def apply(path, action, args, hook):
                 require(not events and text.startswith("# "), "Resume the existing scope")
             else:
                 required(args, "approval", "reason")
-                require(events and not any(e.get("approval") == args["approval"] for e in events),
+                require(events and not any(e.get("approval") == args["approval"] for e in ticket_events),
                         "Missing scope or reused decision")
                 previous = next(e for e in reversed(events) if e["action"] in ("start", "amend"))
+                if state.piece:
+                    require(set(args) <= {"piece", "approval", "reason", "risk", "checks", "base"},
+                            "Cannot redefine a PR or change its budget")
+                    base = state.pieces[state.piece]["base"]
+                    require(args.get("base", base) == base, "Keep the approved PR base")
+                    previous = dict(previous, base=base)
                 require(RISKS.index(args.get("risk", previous["risk"])) >= RISKS.index(previous["risk"]),
                         "Risk cannot be downgraded")
                 require(not any(e["action"] == "reserve" and not any(
@@ -296,12 +326,29 @@ def apply(path, action, args, hook):
                                snapshot=snapshot(root, args)))
         require(events and events[0]["action"] == "start", "Initialize or reconcile the ticket first")
         start = next(e for e in reversed(events) if e["action"] in ("start", "amend"))
-        snap = snapshot(root, start)
-        origins = findings(text)
+        if state.piece:
+            start = dict(start, base=state.pieces[state.piece]["base"])
+            if state.piece != state.order[0]:
+                start.update(spent=0, covered=[s for s in start["covered"] if s == "plan"])
+        snap = None if action in ("merged", "activate", "resolve-external") else snapshot(root, start)
+        cutoff = state.cutoff.get(state.piece, 0)
+        recent = [e for e in ticket_events[cutoff:] if state.local(e)] if cutoff else events
+        needs_read = cutoff and start["roles"]["code"] and not any(
+            e["action"] == "report" and e["stage"] == "code" and e["role"] in ("gap", "blind", "contract", "execution")
+            for e in recent)
+        origins, advisory = findings(text)
+        for key in state.owners.keys() - state.modified:
+            origins.pop(key, None)
+        origins.update(dict.fromkeys(state.corrections(), "code"))
         active = set(origins)
 
+        def approved():
+            required(args, "approval")
+            require(args["approval"] not in scopes.decisions(ticket_events), "Decision already used")
+
         def history(action_name, **filters):
-            return [e for e in events if e["action"] == action_name and all(e.get(k) == v for k, v in filters.items())]
+            source = recent if action_name in ("run", "scan") else events
+            return [e for e in source if e["action"] == action_name and all(e.get(k) == v for k, v in filters.items())]
 
         def latest(action_name, **filters):
             return next(reversed(history(action_name, **filters)), {})
@@ -346,13 +393,116 @@ def apply(path, action, args, hook):
         recovery = latest("recover", batch=batch["batch"]) if batch else {}
         abandoned = recovery and not recovery.get("lost") and batch["batch"] != result.get("batch")
         unfinished = batch and batch["batch"] != result.get("batch") and not abandoned
-        spent = len(history("batch", stage=stage)) + (start["spent"] if stage == "code" else 0)
+
+        def count(target):
+            batches = ticket_events if target == "plan" else events
+            prior = start["spent"] if target == "code" else 0
+            return prior + sum(e["stage"] == target or target in e.get("origins", {}).values()
+                               for e in batches if e["action"] == "batch")
+
+        spent = count(stage)
         control = next((e for e in reversed(events) if e["action"] in ("stop", "resume")), {})
         if action == "status":
-            return dict(scope=start["scope"], risk=start["risk"], roles=start["roles"], pending=pending(),
-                        snapshot=snap, active=sorted(active), spent=spent, limit=start["limit"],
+            details = {}
+            if state.piece:
+                details = dict(piece=state.piece, definition=state.pieces[state.piece], sealed=list(state.sealed),
+                               merged=list(state.merged), paused=list(state.paused), external=state.external,
+                               activated=state.active, needs_read=bool(needs_read),
+                               remaining={p: state.pending(p, snap if p == state.piece else None) for p in state.order})
+            return dict(scope=start["scope"], risk=start["risk"], roles=start["roles"], pending=pending(), **details,
+                        snapshot=snap, active=sorted(active), origins=origins, spent=spent, limit=start["limit"],
                         stale=[c["name"] for c in start["checks"] if not fresh(c)],
                         stopped=control if control.get("action") == "stop" else {}, batch=batch, result=result)
+
+        def checkpoint():
+            require(not pending() and control.get("action") != "stop" and complete("plan")
+                    and all(latest("report", batch=b["batch"]) for b in history("batch"))
+                    and all(latest("run", name=c["name"])["exit"] is not None
+                            for c in start["checks"] if latest("run", name=c["name"])),
+                    "Resolve pending reviews, batches, checks or stops first")
+            require(not any(latest("recover", token=e["token"]).get("lost")
+                            and not history("reserve", replaces=e["token"]) for e in history("recover")),
+                    "Recover missing reviews first")
+
+        if action == "pause":
+            required(args, "reason")
+            require(state.piece and not active and (complete("code") or not history("reserve", stage="code")),
+                    "Finish outstanding findings and partial reviews first")
+            checkpoint()
+            error = GATE["check_findings"](path, preview=True)
+            require(not error, error)
+            return append(dict(action=action, snapshot=snap, fork=fork_point(root, start["base"]), reason=args["reason"]))
+        if action in changes:
+            spec = {k: v for k, v in args.items() if k not in ("dry_run", "approval", "digest", "reason")}
+            for event in ticket_events:
+                if event["action"] == action and args == dict(event["spec"], digest=event["digest"],
+                                                             approval=event["approval"], reason=event["reason"]):
+                    return event
+            if action in ("credit-report", "supplement"):
+                require(not pending() and not unfinished, "Complete outstanding reviews before reconciliation")
+            if action in ("revise-scopes", "declare-deadlines"):
+                checkpoint()
+                require(not active, "Resolve current blockers first")
+                error = GATE["check_findings"](path, preview=True)
+                require(not error, error)
+            data = state.change(action, spec, lines, lambda name: GATE["report_file"](path, name),
+                                GATE["report_rows"], snap)
+            if args.get("dry_run") is True:
+                return data
+            approved()
+            required(args, "reason", "digest")
+            require("dry_run" not in args and args["digest"] == data["digest"], "Review the exact preview")
+            event = dict(action=action, version=2, approval=args["approval"], reason=args["reason"], **data)
+            GATE["scope_state"](path, lines + [PREFIX + json.dumps(event)])
+            append(event)
+            failed = [key for key, verdict in event.get("outcomes", {}).items() if verdict != "resolved"]
+            if failed:
+                append(dict(action="stop", reason="Incomplete recovered review", ids=sorted(failed), snapshot=snap))
+            return event
+        if action == "scopes":
+            spec = {k: v for k, v in args.items() if k not in ("dry_run", "approval", "digest", "reason")}
+            if state.mapping:
+                event = state.mapping
+                require(args == dict(event["spec"], approval=event["approval"], reason=event["reason"],
+                                     digest=event["digest"]), "Scope registration already exists")
+                return event
+            checkpoint()
+            require(spec.get("pieces") and spec["pieces"][0]["base"] == start["base"], "Keep the original base")
+            prior = latest("report", stage="code")
+            require(not prior or prior["snapshot"] == snap, "Reconcile code drift before migration")
+            mapping = scopes.preview(lines, spec, lambda name: GATE["report_file"](path, name),
+                                     GATE["report_rows"], snap)
+            dry = args.get("dry_run") is True
+            if not dry:
+                approved()
+                required(args, "reason")
+                require("dry_run" not in args and args.get("digest") == mapping["digest"], "Review the exact preview")
+            event = dict(action="scopes", version=scopes.registration_version(spec),
+                         approval="preview" if dry else args["approval"],
+                         reason="preview" if dry else args["reason"], **mapping)
+            error = GATE["check_findings"](path, lines=lines + [PREFIX + json.dumps(event)], preview=True)
+            require(not error, error)
+            if dry:
+                return dict(mapping, spent={s: count(s) for s in ("plan", "code")})
+            return append(event)
+        if action in ("activate", "merged"):
+            required(args, "piece")
+            if action == "activate":
+                approved()
+                event = dict(action=action, piece=args["piece"], approval=args["approval"])
+                if args["piece"] in state.paused:
+                    definition = state.pieces[args["piece"]]
+                    event.update(snapshot=snapshot(root, definition), fork=fork_point(root, definition["base"]),
+                                 reconciled=args.get("reconciled"))
+            else:
+                required(args, "head", "target", "evidence")
+                points = [args["target"], args["target"].split("/", 1)[-1], *args.get("due", [])]
+                error = GATE["check_ledgers"](path, due=points, focus=args["piece"])
+                require(not error, error)
+                event = dict(action=action, version=2, due=args.get("due", []),
+                             **{k: args[k] for k in ("piece", "head", "target", "evidence")})
+            GATE["scope_state"](path, lines + [PREFIX + json.dumps(event)])
+            return append(event)
         if action == "run":
             check = next((c for c in start["checks"] if c["name"] == args.get("name")), None)
             require(check, "Unknown command")
@@ -370,6 +520,8 @@ def apply(path, action, args, hook):
             fcntl.flock(ledger, fcntl.LOCK_EX)
             ledger.seek(0)
             text = ledger.read()
+            require(GATE["scope_state"](path, text.splitlines()).piece == state.piece,
+                    "PR changed during validation")
             require(snapshot(root, start, check) == before, "Validation changed its inputs")
             record = append(dict(action="run", name=check["name"], inputs=before, content=content, exit=code))
             require(code == 0, "Validation failed")
@@ -379,6 +531,15 @@ def apply(path, action, args, hook):
             skip = not start["roles"]["code"] and not history("scan")
             return append(dict(action=action, snapshot=snap, evidence=args["evidence"]),
                           ["Review IDs | none"] if skip else [])
+        if action == "reconcile":
+            require(not pending(), "Finish pending reports first")
+            preview, additions = GATE["reconciliation"](path, text.splitlines(), args.get("sources"))
+            if args.get("dry_run") is True:
+                return preview
+            required(args, "approval", "reason", "digest")
+            require("dry_run" not in args and args["digest"] == preview["digest"], "Review the exact dry run again")
+            require(not any(e.get("approval") == args["approval"] for e in ticket_events), "Decision already used")
+            return append(dict(action=action, approval=args["approval"], reason=args["reason"], **preview), additions)
         if action == "recover":
             required(args, "approval", "reason", "token")
             slot = latest("reserve", token=args["token"])
@@ -391,25 +552,44 @@ def apply(path, action, args, hook):
             if lost:
                 require(args.get("lost") is True and control.get("action") == "stop"
                         and history("use", token=slot["token"]), "Recover the pending report instead")
-            require(not any(e.get("approval") == args["approval"] for e in events), "Decision already used")
+            require(not any(e.get("approval") == args["approval"] for e in ticket_events), "Decision already used")
             return append(dict(action="recover", token=slot["token"], stage=slot["stage"],
                                batch=slot["batch"], lost=lost, approval=args["approval"], reason=args["reason"]))
         if action == "stop":
             required(args, "reason")
             return append(dict(action=action, reason=args["reason"], ids=sorted(active), snapshot=snap))
+
+        def policy():
+            return digest([GATE["standing_checks"](), GATE["checklist_headings"](root)])
+
+        def decision_ids(kind, target):
+            ids = active
+            if kind == "gap" and target == "code" and state.piece:
+                ids = set(state.pending(state.piece, snap))
+                prior = latest("report", stage="code")
+                require(not active and (not prior or prior["snapshot"] == snap or needs_read
+                                        or (not ids and start["action"] == "amend")),
+                        "Freeze corrections before editing. A gap cannot verify a fix")
+                require(not any((key, state.piece, snap) in state.gaps for key in ids),
+                        "Recover the original gap report")
+            return sorted(ids)
+
         if action == "extend":
             required(args, "approval", "reason")
-            require(not any(e.get("approval") == args["approval"] for e in events), "Decision already used")
-            require(args.get("ids") == sorted(active), "Approval must name exact outstanding IDs")
+            require(not any(e.get("approval") == args["approval"] for e in ticket_events), "Decision already used")
+            requested = decision_ids(args.get("kind"), stage)
+            require(args.get("ids") == requested, "Approval must name exact outstanding IDs")
             require(not pending(), "Recover the pending report first")
             require(args.get("kind") in ("batch", "blind", "gap", "resume"), "Invalid extension")
             return append(dict(action=action, stage=stage, kind=args["kind"], approval=args["approval"],
-                               reason=args["reason"], ids=sorted(active), snapshot=snap))
+                               reason=args["reason"], ids=requested, snapshot=snap))
 
-        def permit(kind):
-            item = latest("extend", kind=kind, stage=stage)
-            require(item and item["snapshot"] == snap and item["ids"] == sorted(active)
-                    and not any(e.get("permit") == item["approval"] for e in events), "Need fresh approval")
+        def permit(kind, target=stage):
+            item = latest("extend", kind=kind, stage=target)
+            require(item in ticket_events[state.since:], "Need fresh approval")
+            require(item and item["snapshot"] == snap and item["ids"] == decision_ids(kind, target)
+                    and not any(item["approval"] in (e.get("permit"), e.get("plan_permit")) for e in ticket_events),
+                    "Need fresh approval")
             return item["approval"]
 
         if action == "resume":
@@ -417,26 +597,47 @@ def apply(path, action, args, hook):
             return append(dict(action=action, permit=permit("resume")))
         if control.get("action") == "stop" and action != "report":
             raise ValueError("Stopped: " + control["reason"])
+        code_started = any(e["role"] != "verify" for e in history("reserve", stage="code"))
+        if stage == "plan" and action in ("batch", "reserve"):
+            implementation = latest("batch", stage="code")
+            if "origins" in implementation:
+                require(latest("report", batch=implementation["batch"]), "Finish implementation verification first")
         if action == "batch":
             prior = latest("report", stage=stage)
             if stage == "code" and (prior or stage in start["covered"]) and not abandoned:
                 require((prior or start)["snapshot"] == snap, "Reconcile uncovered changes before fixes")
-            require(not pending() and complete(stage) and not unfinished, "Complete existing reviews first")
+            mixed = args.get("implementation") is True
+            extra = {}
+            if mixed:
+                require(stage == "code" and set(origins.values()) == {"plan", "code"} and complete("plan"),
+                        "Implementation needs both origins and completed plan reviews")
+                plan = latest("batch", stage="plan")
+                require(not plan or latest("report", stage="plan", role="verify").get("batch") == plan["batch"],
+                        "Plan verification incomplete")
+                actionable = active
+                extra["origins"] = origins
+                if count("plan"):
+                    extra["plan_permit"] = permit("batch", "plan")
+            before_code = mixed and not code_started
+            require(not pending() and (complete(stage) or before_code) and not unfinished,
+                    "Complete existing reviews first")
             if stage == "plan":
                 require(start["roles"]["plan"], "No routed plan review")
             cases = args.get("cases")
-            require(isinstance(cases, dict) and cases and set(cases) == actionable, "Freeze all and only actionable IDs")
+            require(isinstance(cases, dict), "Supply frozen cases")
+            check_ids("cases", actionable, cases)
+            require(cases, "No actionable cases")
             required(cases, *cases)
             if spent >= start["limit"]:
                 approval = permit("batch")
             elif spent:
                 required(args, "approval")
-                require(not any(e.get("approval") == args["approval"] for e in events), "Fresh ID decision required")
+                require(not any(e.get("approval") == args["approval"] for e in ticket_events), "Fresh ID decision required")
                 approval = args["approval"]
             else:
                 approval = None
             return append(dict(action=action, stage=stage, batch=secrets.token_hex(8), cases=cases,
-                               snapshot=snap, permit=approval, approval=approval))
+                               snapshot=snap, permit=approval, approval=approval, **extra))
         if action == "reserve":
             role = args.get("role")
             approval = covers = None
@@ -451,7 +652,11 @@ def apply(path, action, args, hook):
                 approval = grant["approval"]
                 covers = original.get("covers")
             if stage == "code":
-                if role in start["roles"]["code"] and not history("reserve", stage="code"):
+                if state.piece and not code_started:
+                    require(not any(e.get("stage") == "code" and e["action"] == "reserve"
+                                    and not state.local(e) and e["snapshot"] == snap for e in ticket_events),
+                            "Candidate already reviewed in another PR")
+                if role in start["roles"]["code"] and not code_started:
                     require("plan" not in origins.values(), "Resolve outstanding plan findings first")
                 require(complete("plan") and not any(p["stage"] == "plan" for p in pending()), "Plan review incomplete")
                 plan = latest("batch", stage="plan")
@@ -462,7 +667,10 @@ def apply(path, action, args, hook):
             if role == "verify":
                 require(unfinished and latest("reserve", batch=batch["batch"]).get("token") == replaces,
                         "Batch already dispatched or absent")
-                require(actionable == set(batch["cases"]), "Batch membership changed")
+                if "origins" in batch:
+                    require(origins == batch["origins"], "Implementation membership or origin changed")
+                else:
+                    check_ids("batch membership", set(batch["cases"]), actionable)
                 require(stage == "plan" or snap != batch["snapshot"], "No fix delta")
             elif not replaces and role in ("blind", "gap"):
                 if role == "blind":
@@ -479,6 +687,8 @@ def apply(path, action, args, hook):
                     stage in start["covered"] or latest("report", stage=stage))
                 require(not pending() and not unfinished and (complete(stage) or covers or gap),
                         "Finish existing review first")
+                if state.piece and role == "gap" and stage == "code" and not gap:
+                    require(needs_read or state.pending(state.piece, snap), "No uncovered obligation")
                 approval = permit(role)
             elif not replaces:
                 require(role in missing_roles(stage), "Outside approved route")
@@ -487,8 +697,10 @@ def apply(path, action, args, hook):
                 if not prior and stage in start["covered"]:
                     prior = start
                 require(not prior or prior["snapshot"] == snap, "Review inputs changed")
-                require(not history("batch", stage=stage) or (start["action"] == "amend" and not unfinished
-                        and role not in events[0]["roles"][stage]), "Discovery closed")
+                # Pre-discovery implementation checks never fill a routed discovery role.
+                ordinary = any("origins" not in b for b in history("batch", stage=stage))
+                require(not unfinished and (not ordinary or (start["action"] == "amend"
+                        and role not in events[0]["roles"][stage])), "Discovery closed")
             plan_digest = None
             if stage == "plan":
                 plan_digest = args.get("plan_digest", "")
@@ -498,7 +710,22 @@ def apply(path, action, args, hook):
                     require(prior["plan_digest"] == plan_digest, "Plan changed during review")
                 if prior and role == "verify" and not replaces:
                     require(prior["plan_digest"] != plan_digest, "No plan delta")
-            return append(dict(action=action, stage=stage, role=role, token=secrets.token_hex(16),
+            extra = {}
+            if state.piece and stage == "code":
+                extra["version"] = 3
+                if replaces:
+                    if "brief" in original:
+                        extra["brief"] = original["brief"]
+                elif role in ("gap", "verify") or args.get("assign") or args.get("unchanged"):
+                    brief = state.brief(role, snap, args.get("assign", []), args.get("unchanged", {}),
+                                        args.get("changes"), policy())
+                    require(not any(set(brief["criteria"]) & set(slot.get("brief", {}).get("criteria", {}))
+                                    for slot in pending()), "Assignment already reserved")
+                    if brief["criteria"] or brief["cases"] or brief["unchanged"]:
+                        extra["brief"] = brief
+            else:
+                require(not args.get("assign") and not args.get("unchanged"), "No scoped code assignment")
+            return append(dict(action=action, stage=stage, role=role, token=secrets.token_hex(16), **extra,
                                plan_digest=plan_digest, replaces=replaces, covers=covers,
                                snapshot=snap, batch=batch["batch"] if role == "verify" else None, permit=approval))
         if action in ("use", "report", "retry"):
@@ -515,30 +742,89 @@ def apply(path, action, args, hook):
                 return append(dict(action=action, token=token, failure=args["failure"]))
             if action == "use":
                 require(len(used) == len(retries), "Dispatch already consumed")
+                if "brief" in slot:
+                    require(args.get("brief") == slot["brief"] and policy() == slot["brief"]["policy"],
+                            "Use the exact reserved review criteria")
+                    return append(dict(action=action, token=token, brief=slot["brief"]))
                 return append(dict(action=action, token=token))
             required(args, "evidence")
             require(len(used) > len(retries), "Dispatch missing")
             ids = args.get("ids")
             require(isinstance(ids, list) and all(re.fullmatch(r"F\d+", k) for k in ids), "Supply report inventory")
+            require(len(ids) == len(set(ids)), "Duplicate report IDs")
             lines = ["Review IDs | " + (" ".join(ids) or "none")]
             report = dict(slot, action="report", ids=ids, evidence=args["evidence"])
-            failed = False
+            failed = set()
+            if state.piece:
+                require(not set(ids).intersection(state.owners), "Use distinct IDs for code defects")
+            if "brief" in slot:
+                require(policy() == slot["brief"]["policy"], "Review policy changed")
+            elif "fulfills" in args:
+                require(slot.get("version") != 3, "Assign obligations before dispatch")
+                require(state.piece and isinstance(args["fulfills"], list)
+                        and set(args["fulfills"]) <= state.pending(state.piece, snap).keys(),
+                        "Only pending obligations of this PR can be satisfied")
+                report["fulfills"] = args["fulfills"]
+                report["sha256"] = scopes.proof(report, args["fulfills"],
+                                                lambda name: GATE["report_file"](path, name),
+                                                GATE["report_rows"], state.owners, ticket_events)
+            if slot.get("version") == 3 and "brief" not in slot and state.owners:
+                body = args["evidence"]
+                if "\n" not in body and (body.endswith((".txt", ".md"))
+                                         or (not re.search(r"\s", body) and (path.parent / body).is_file())):
+                    body, report["sha256"] = GATE["report_file"](path, body)
+                require(not state.owners.keys() & GATE["report_rows"](body).keys(),
+                        "Do not omit an obligation verdict. Reconcile the independent report")
             if slot["role"] == "verify":
                 frozen = latest("batch", batch=slot["batch"])["cases"]
                 verdicts, proof = args.get("verdicts", {}), args.get("proof", {})
-                require(set(verdicts) == set(proof) == set(frozen), "Missing or extra verdicts")
+                require(isinstance(verdicts, dict) and isinstance(proof, dict), "Supply verdict and proof maps")
+                require(not set(ids).intersection(frozen), "Use ids only for new findings")
+                check_ids("verdicts", frozen, verdicts)
+                check_ids("proof", frozen, proof)
+                observations = args.get("observations", {})
+                require(isinstance(observations, dict) and set(observations) <= advisory - set(frozen),
+                        "Only unselected or deferred advisories can be observations")
+                require(all(v in GATE["VERDICTS"] for v in observations.values()), "Unknown observation")
+                report.update(inventory_checked=True, observations=observations)
+                failed.update(k for k, v in observations.items() if v == "regressed")
+                name = args["evidence"]
+                inline = "\n" in name or re.match(r"\s*\|?\s*F\d+\s*[:|]", name)
+                file_reference = not inline and (re.search(r"\.(?:md|txt)\b", name, re.I)
+                                                  or (not re.search(r"\s", name) and (path.parent / name).is_file()))
+                if "brief" not in slot and (inline or observations or file_reference):
+                    if inline:
+                        body = name
+                    else:
+                        body, report["sha256"] = GATE["report_file"](path, name)
+                    scopes.reviewed_rows(body, GATE["report_rows"], {**verdicts, **observations}, [])
                 required(proof, *frozen)
                 for key, verdict in verdicts.items():
-                    require(verdict in ("resolved", "partial", "open", "regressed", "unverified"), "Unknown verdict")
+                    require(verdict in GATE["VERDICTS"], "Unknown verdict")
                     require(not re.search(r"[|\r\n]", proof[key]), "Use single-line evidence")
                     if verdict == "resolved":
+                        if key in state.owners:
+                            continue
                         lines.append(f"Finding {key} | fixed | {proof[key]} | verified by {token} @ {snap}")
                     else:
-                        failed = True
+                        failed.add(key)
                 report.update(verdicts=verdicts, proof=proof)
+            if "brief" in slot:
+                parsed = scopes.assessment(report, lambda name: GATE["report_file"](path, name),
+                                           GATE["report_rows"], ticket_events)
+                require("fulfills" not in args or args["fulfills"] == parsed["fulfills"],
+                        "Use the complete independent verdict inventory")
+                report.update(parsed)
+                failed.update(key for key, verdict in parsed["outcomes"].items() if verdict != "resolved")
+            if state.piece:
+                if "local" in args:
+                    require(not args.get("blocker") and not failed, "Keep unresolved regressions ticket-wide")
+                    report["local"] = args["local"]
+                GATE["scope_state"](path, text.splitlines() + [PREFIX + json.dumps(dict(report, piece=state.piece))])
             append(report, lines)
             if failed or args.get("blocker"):
-                append(dict(action="stop", reason="Incomplete verification or regression", ids=ids, snapshot=snap))
+                append(dict(action="stop", reason="Incomplete verification or regression",
+                            ids=sorted(failed.union(ids)), snapshot=snap))
             return report
         if action == "evidence":
             kinds = args.get("kinds", ["suite"])
@@ -546,7 +832,7 @@ def apply(path, action, args, hook):
                 checks = [c for c in start["checks"] if c["kind"] == kind]
                 require(checks and all(fresh(c) for c in checks), "Missing proof: " + kind)
             return dict(verified=kinds)
-        require(action in ("ready", "publish", "ship"), "Unknown action")
+        require(action in ("ready", "publish", "ship") or (action == "seal" and state.piece), "Unknown action")
         require(not pending() and all(complete(s) for s in ("code", "plan")), "Missing reviews")
         for lost in history("recover", lost=True):
             if latest("recover", token=lost["token"]).get("lost"):
@@ -558,7 +844,20 @@ def apply(path, action, args, hook):
             require(any(e.get("role") == "verify" and e["stage"] == item["stage"]
                         and e["action"] == "report" and set(item["cases"]) <= set(e["verdicts"])
                         for e in events[events.index(item) + 1:]), "Recovered batch still unverified")
-        error = GATE["check_ledgers"](path)
+        require(not needs_read, "Changed dependency needs current independent review")
+        points = set(args.get("due", []))
+        if action in ("publish", "ship"):
+            points.update([start["base"], start["base"].split("/", 1)[-1]])
+            if action == "ship":
+                points.update(latest("publish", token=args.get("token")).get("due", []))
+        if state.piece:
+            target = state.pieces[state.piece]["target"]
+            if action in ("publish", "ship"):
+                points.update([target, target.split("/", 1)[-1]])
+                if action == "publish":
+                    require(args.get("target") == target and scopes.target_matches(args.get("command", ""), target),
+                            "Confirm the approved PR target")
+        error = GATE["check_ledgers"](path, due=points)
         require(not error, error)
         validate()
         candidate = latest("report", stage="code")
@@ -566,20 +865,22 @@ def apply(path, action, args, hook):
             require((candidate or start)["snapshot"] == snap, "Unreviewed changes")
         if action == "ready":
             return dict(ready=True, snapshot=snap)
+        if action == "seal":
+            clean = not git(root, "status", "--porcelain", "--untracked-files=all")
+            return append(dict(action="seal", version=2, snapshot=snap, head=revision(root, "HEAD"), clean=clean))
         require(not scan_secrets(root, start["base"]), "Possible secret in outgoing changes or local state")
         require(not git(root, "status", "--porcelain", "--untracked-files=all"), "Unpublished local changes")
         head = revision(root, "HEAD")
         if action == "publish":
             required(args, "approval", "command")
-            require(not any(e.get("approval") == args["approval"] for e in events), "Publication approval already used")
-            points = {start["base"], start["base"].split("/", 1)[-1], *args.get("due", [])}
-            for key, ticket, due, _ in GATE["waiting_findings"](path):
-                require(not any(GATE["same_point"](due, p) for p in points), "Due: " + key)
+            require(not any(e.get("approval") == args["approval"] for e in ticket_events), "Publication approval already used")
             return append(dict(action=action, token=secrets.token_hex(16), head=head, snapshot=snap,
-                               approval=args["approval"], command=args["command"]))
+                               approval=args["approval"], command=args["command"],
+                               due=args.get("due", []), **(dict(target=target) if state.piece else {})))
         required(args, "token", "command")
         grant = latest("publish", token=args["token"])
-        require(grant and not latest("ship", token=grant["token"]) and grant["snapshot"] == snap
+        require(grant and grant in ticket_events[state.since:] and not latest("ship", token=grant["token"])
+                and grant["snapshot"] == snap
                 and grant["head"] == head and grant["command"] == args["command"], "Missing publish permission")
         return append(dict(action=action, token=grant["token"]))
 

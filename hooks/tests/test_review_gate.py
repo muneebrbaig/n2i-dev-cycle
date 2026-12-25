@@ -68,7 +68,7 @@ class ReviewGateTest(unittest.TestCase):
                                 input="{}", capture_output=True, text=True, check=True)
         return json.loads(result.stdout)
 
-    def full_review(self, ledger, basis, scope="BE7a-2"):
+    def full_review(self, ledger, basis, scope="Parcel-2"):
         path = Path(self.repo_file).parent / ".n2i-dev-cycle" / "progress.md"
         path.write_text(ledger)
         result = subprocess.run([sys.executable, str(HOOK), "--check-full-review", str(path), scope, basis],
@@ -79,7 +79,7 @@ class ReviewGateTest(unittest.TestCase):
     def test_even_a_verified_material_fix_needs_approval_for_another_blind_read(self):
         ledger = "Review IDs | none\n"
         first = self.full_review(ledger, "initial")
-        self.assertEqual(first.stdout, "Full review | BE7a-2 | initial\n")
+        self.assertEqual(first.stdout, "Full review | Parcel-2 | initial\n")
         ledger += first.stdout + self.REQUIRED
         reason = "material fix F01: changes storage selection"
         for basis in ("initial", "push", "tests only", "material fix F01", reason):
@@ -90,16 +90,16 @@ class ReviewGateTest(unittest.TestCase):
         ledger += fixed + "Review IDs | F02\nFinding F02 | open | Nit | spelling\n"
         self.assertIn("approval", self.full_review(ledger, reason).stderr)
         second = self.full_review(ledger, "user approved turn 4")
-        self.assertEqual(second.stdout, "Full review | BE7a-2 | user approved turn 4\n")
+        self.assertEqual(second.stdout, "Full review | Parcel-2 | user approved turn 4\n")
         self.assertEqual(self.check_ledger(ledger + second.stdout).returncode, 0)
 
     def test_push_resume_and_another_material_fix_do_not_reset_full_reviews(self):
-        ledger = """Full review | BE7a-2 | initial
+        ledger = """Full review | Parcel-2 | initial
 Phase 7: resumed
 Review IDs | F01
 Finding F01 | open | Required | wrong bucket
 Finding F01 | fixed | red to green | verified by Codex @ abc123
-Full review | BE7a-2 | material fix F01: changes storage selection
+Full review | Parcel-2 | material fix F01: changes storage selection
 Phase 8: pushed
 Review IDs | F02
 Finding F02 | open | Required | error mapping
@@ -109,14 +109,14 @@ Finding F02 | fixed | red to green | verified by Opus @ def456
         for basis in ("initial", "material fix F02: changes retry behavior", "user approved", "fix round"):
             with self.subTest(basis=basis):
                 self.assertIn("approval", self.full_review(ledger, basis).stderr)
-                self.assertIn("approval", self.check_ledger(ledger + f"Full review | BE7a-2 | {basis}\n").stderr)
+                self.assertIn("approval", self.check_ledger(ledger + f"Full review | Parcel-2 | {basis}\n").stderr)
         third = self.full_review(ledger, "user approved turn 8")
-        self.assertEqual(third.stdout, "Full review | BE7a-2 | user approved turn 8\n")
+        self.assertEqual(third.stdout, "Full review | Parcel-2 | user approved turn 8\n")
         ledger += third.stdout
         self.assertEqual(self.check_ledger(ledger).returncode, 0)
         self.assertNotEqual(self.full_review(ledger, "user approved turn 8").returncode, 0)
         self.assertEqual(self.full_review(ledger, "user approved turn 9").returncode, 0)
-        self.assertEqual(self.full_review(ledger, "initial", "BE7a-3").returncode, 0)
+        self.assertEqual(self.full_review(ledger, "initial", "Parcel-3").returncode, 0)
 
     def test_legacy_local_and_published_reads_share_the_limit(self):
         ledger = """Phase 5: independent read (codex, 1 Required)
@@ -124,11 +124,11 @@ Review IDs | F01
 Finding F01 | open | Required | wrong store
 Finding F01 | fixed | red to green | verified by Codex @ abc123
 Phase 8: blind read of published PR at def456
-Full review | BE7a-2 | prior line 1
+Full review | Parcel-2 | prior line 1
 """
         self.assertIn("approval", self.full_review(ledger, "material fix F01: selection").stderr)
         self.assertNotEqual(self.full_review(ledger, "prior line 5").returncode, 0)
-        ledger += "Full review | BE7a-2 | prior line 5\n"
+        ledger += "Full review | Parcel-2 | prior line 5\n"
         self.assertIn("approval", self.full_review(ledger, "initial").stderr)
         self.assertEqual(self.full_review(ledger, "user approved turn 11").returncode, 0)
 
@@ -213,22 +213,22 @@ Full review | BE7a-2 | prior line 1
                 self.assertEqual(self.check_ledger(start + "Finding F01 | " + status).returncode, 0)
 
     REQUIRED = "Review IDs | F01\nFinding F01 | open | Required | slow on the real host\n"
-    DEFERRED = REQUIRED + ("Finding F01 | deferred | ticket #20, due development: no host access yet"
+    DEFERRED = REQUIRED + ("Finding F01 | deferred | ticket #842, due development: no host access yet"
                            " | user approved F01 in turn 9\n")
 
     def test_a_required_finding_can_wait_with_a_due_point_reason_and_approval_by_id(self):
         result = self.check_ledger(self.DEFERRED)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("F01 (ticket #20, due development): no host access yet", result.stdout)
-        for status in ("deferred | ticket #20 | user approved F01 in turn 9",
-                       "deferred | ticket #20, due development | user approved F01 in turn 9",
-                       "deferred | ticket #20, due development: | user approved F01 in turn 9",
-                       "deferred | ticket #20, due : no access | user approved F01 in turn 9",
+        self.assertIn("F01 (ticket #842, due development): no host access yet", result.stdout)
+        for status in ("deferred | ticket #842 | user approved F01 in turn 9",
+                       "deferred | ticket #842, due development | user approved F01 in turn 9",
+                       "deferred | ticket #842, due development: | user approved F01 in turn 9",
+                       "deferred | ticket #842, due : no access | user approved F01 in turn 9",
                        "deferred | due development: no access | user approved F01 in turn 9",
-                       "deferred | ticket #20, due development: no access | user approved in turn 9",
-                       "deferred | ticket #20, due development: no access | user approved F011 in turn 9",
-                       "deferred | ticket #20, due development: no access | user approved F01",
-                       "deferred | ticket #20, due development: no access | user approved all 22"):
+                       "deferred | ticket #842, due development: no access | user approved in turn 9",
+                       "deferred | ticket #842, due development: no access | user approved F011 in turn 9",
+                       "deferred | ticket #842, due development: no access | user approved F01",
+                       "deferred | ticket #842, due development: no access | user approved all 22"):
             with self.subTest(status=status):
                 result = self.check_ledger(self.REQUIRED + "Finding F01 | " + status)
                 self.assertNotEqual(result.returncode, 0)
@@ -252,7 +252,7 @@ Full review | BE7a-2 | prior line 1
         critical = self.REQUIRED.replace("Required", "Critical")
         downgraded = critical + "Finding F01 | open | Required | less bad than it looked\n"
         for ledger in (critical, downgraded):
-            for status in ("deferred | ticket #20, due development: no access | user approved F01 in turn 9",
+            for status in ("deferred | ticket #842, due development: no access | user approved F01 in turn 9",
                            "accepted | user approved F01 in turn 9 | rows lost"):
                 with self.subTest(status=status, ledger=ledger):
                     result = self.check_ledger(ledger + "Finding F01 | " + status)
@@ -263,27 +263,27 @@ Full review | BE7a-2 | prior line 1
         result = self.check_ledger(self.DEFERRED, "--due", "Development")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("F01", result.stderr)
-        self.assertEqual(self.check_ledger(self.DEFERRED, "--due", "FE1").returncode, 0)
+        self.assertEqual(self.check_ledger(self.DEFERRED, "--due", "Part7").returncode, 0)
         fixed = self.DEFERRED + ("Finding F01 | open | Required | due now\n"
                                  "Finding F01 | fixed | 9 s to 1 s | verified by Codex @ abc123\n")
         result = self.check_ledger(fixed, "--due", "development")
         self.assertEqual((result.returncode, result.stdout), (0, ""))
 
     def test_a_ticket_cannot_close_over_its_own_deferred_required_findings(self):
-        self.assertIn("F01", self.check_ledger(self.DEFERRED, "--closing", "#20").stderr)
+        self.assertIn("F01", self.check_ledger(self.DEFERRED, "--closing", "#842").stderr)
         self.assertEqual(self.check_ledger(self.DEFERRED, "--closing", "#2").returncode, 0)
         minor = "Review IDs | F01\nFinding F01 | open | Nit | x\n"
-        minor += "Finding F01 | deferred | ticket #20 | user approved in turn 9\n"
-        self.assertEqual(self.check_ledger(minor, "--closing", "#20").returncode, 0)
+        minor += "Finding F01 | deferred | ticket #842 | user approved in turn 9\n"
+        self.assertEqual(self.check_ledger(minor, "--closing", "#842").returncode, 0)
 
     def test_every_due_point_counts_and_its_spelling_may_vary(self):
-        ledger = self.DEFERRED.replace("due development", "due FE1")
-        for options in (("--due", "FE1", "--due", "development"), ("--due", "development", "--due", "FE1"),
-                        ("--due", "due FE1"), ("--due", "fe-1"), ("--closing", "20"), ("--closing", "org/repo#20"),
-                        ("--closing", "https://github.com/org/repo/issues/20"), ("--closing", "#7", "--closing", "#20")):
+        ledger = self.DEFERRED.replace("due development", "due Part7")
+        for options in (("--due", "Part7", "--due", "development"), ("--due", "development", "--due", "Part7"),
+                        ("--due", "due Part7"), ("--due", "part-7"), ("--closing", "842"), ("--closing", "org/repo#842"),
+                        ("--closing", "https://github.com/org/repo/issues/842"), ("--closing", "#7", "--closing", "#842")):
             with self.subTest(options=options):
                 self.assertIn("F01", self.check_ledger(ledger, *options).stderr)
-        for options in (("--due", "FE10"), ("--due", "BE1"), ("--closing", "#120")):
+        for options in (("--due", "Part70"), ("--due", "Unit7"), ("--closing", "#1842")):
             with self.subTest(options=options):
                 result = self.check_ledger(ledger, *options)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -298,7 +298,7 @@ Full review | BE7a-2 | prior line 1
         result = self.check_ledger(clean)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("F01 in archive/progress.10.md", result.stdout)
-        for options in (("--due", "development"), ("--closing", "#20")):
+        for options in (("--due", "development"), ("--closing", "#842")):
             with self.subTest(options=options):
                 self.assertIn("F01 in archive/progress.10.md", self.check_ledger(clean, *options).stderr)
         old.write_text(old.read_text() + "Finding F01 | open | Required | due now\n"
@@ -354,7 +354,7 @@ Review IDs | F01
 Finding F01 | open | Nit | lost rows again
 Review IDs | none
 """
-        for status in ("", "Finding F01 | deferred | ticket #20 | user approved in turn 9",
+        for status in ("", "Finding F01 | deferred | ticket #842 | user approved in turn 9",
                        "Finding F01 | accepted | user approved in turn 9 | lost rows"):
             self.assertNotEqual(self.check_ledger(ledger + status).returncode, 0)
 
@@ -420,7 +420,7 @@ Finding F01 | accepted | user approved F01 in turn 9 | keep both copies
         result = self.check_ledger(ledger)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("F01 in archive/progress.10.md", result.stdout)
-        for options in (("--due", "development"), ("--closing", "#20")):
+        for options in (("--due", "development"), ("--closing", "#842")):
             with self.subTest(options=options):
                 result = self.check_ledger(ledger, *options)
                 self.assertNotEqual(result.returncode, 0)

@@ -11,16 +11,24 @@ Before dispatch the author must remeasure every number in every changed claim,
 including fixes, on the exact named inputs and code path. Supply the evidence with
 `{claims}`. Include applicable human rules without prior reports or verdicts.
 
+## Contents
+
+- Slots
+- Prompt
+- Standing checks
+
 ## Slots
 
 - `{ticket}`: ticket number and title
 - `{spec}`: path to the spec or ticket text
 - `{base}`: base branch; add `{sibling}` (path and base branch) when the work spans repos
-- `{decisions}`: the decisions approved in the plan
+- `{decisions}`: approved decisions, active PR ID and its assigned obligations
 - `{claims}`: what the change says it does, one line each, for the reviewer to check
 - `{scanner_hits}`: the `n2i-diff-scanner` hit list, or `none`
-- `{round}`: full for discovery or delta with the exact changed files since the frozen baseline
+- `{round}`: full for discovery, gap for focused coverage or delta with the changed files since the frozen baseline
 - `{token}` and `{role}`: reservation and assigned responsibility
+- `{brief}` is the exact one-line JSON object returned by the reservation.
+  Omit its line when the reservation has no brief.
 - `{findings}`: for a delta, start with the IDs on the same line (`F01 F02`), then give
   each original failure, expected behavior and evidence to check. Use `none` for a blind read.
 - `{checklist}`: the rules of the `REVIEW_CHECKLIST` file, headings included, or `none`
@@ -37,10 +45,20 @@ validation, mutate files or initiate another review. Identify missing proof.
 Ticket: {ticket}. Spec: {spec}. Base: {base}. Sibling: {sibling}.
 Round: {round}.
 Findings to verify: {findings}.
+Review criteria: {brief}
+For a gap inspect only the approved missing proof and affected consumers.
 For full rounds review the complete local diff. For a delta the diff is only the
 listed fixes since the last check. Apply all checks below within that scope.
 Inspect measurements for changed claims against the named inputs and code path.
-Return evidence per ID and a verdict of resolved, open, partial, regressed or unverified.
+For each assigned obligation or frozen ID return one row like `| F01 | RESOLVED | evidence |`.
+Use resolved, open, partial, regressed or unverified. Keep other observations separate.
+Follow the frozen criteria and required evidence. Keep stronger test ideas
+separate. If removal of a check must fail a test, a more subtle mutation that
+survives warrants investigation. Require a fix when it exposes a contract
+violation, regression or missing mandatory safeguard. Explain the violated rule.
+For each proposed unaffected ID independently trace the delta and consumers.
+Return `Unchanged F01: <specific evidence>` only when confirmed. If affected or uncertain,
+return an open, regressed or unverified verdict for that ID and stop. Never infer independence from file names.
 Separate new findings. Flag confirmed behavioral regressions as at least Required.
 Give new evidence for any challenge to a settled decision.
 Approved decisions: {decisions}.
